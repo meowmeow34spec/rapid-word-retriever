@@ -546,12 +546,16 @@ async function runSuite3MemorySystem() {
   };
   const freshAeroStore = MemorySystem.createMemoryStore({ getItem: () => null, setItem: () => {} });
   const migratedStore = MemorySystem.createMemoryStore(migStorage);
+  const persistedImmediatelyOnLoad =
+    JSON.parse(migMap[MemorySystem.STORAGE_KEY]).version === 2 &&
+    JSON.parse(migMap[MemorySystem.STORAGE_KEY]).settings.theme === "light";
   const migratedToLight =
     migratedStore.getState().version === 2 &&
     migratedStore.getState().settings.theme === "light" &&
     migratedStore.getState().settings.chunkSize === 2 &&
     migratedStore.getState().settings.msPerWord === 190 &&
-    migratedStore.getState().passages.length === 1;
+    migratedStore.getState().passages.length === 1 &&
+    persistedImmediatelyOnLoad;
 
   migratedStore.updateSettings({ theme: "dark" });
   const reloadedV2Dark = MemorySystem.createMemoryStore(migStorage);
@@ -560,7 +564,46 @@ async function runSuite3MemorySystem() {
       migratedToLight &&
       reloadedV2Dark.getState().settings.theme === "dark",
     "AERO-DEFAULT-AND-V1-MIGRATION",
-    "푸루티거 에어로 라이트 기본 테마 · v1 레거시 테마 1회 마이그레이션(문장/속도 보존) · v2 다크 선택 영속성 검증"
+    "푸루티거 에어로 라이트 기본 테마 · v1 레거시 테마 즉시 영속 마이그레이션(문장/속도 보존) · v2 다크 선택 영속성 검증"
+  );
+
+  // Partial/null boolean settings preservation & array-payload pollution defense
+  const partialRaw = JSON.stringify({
+    version: null,
+    settings: {
+      chunkSize: 2,
+      msPerWord: null,
+      orpEnabled: null,
+      cognitivePause: null,
+      respectSentenceBoundaries: "invalid"
+    }
+  });
+  const partialStore = MemorySystem.createMemoryStore({
+    getItem: () => partialRaw,
+    setItem: () => {}
+  });
+  partialStore.updateSettings({ orpEnabled: undefined, cognitivePause: undefined });
+  const ps = partialStore.getState().settings;
+
+  const arrSettingsStore = MemorySystem.createMemoryStore({
+    getItem: () => JSON.stringify({ version: 2, settings: ["dark", 999], stats: [1, 2] }),
+    setItem: () => {}
+  });
+  const rootArrStore = MemorySystem.createMemoryStore({
+    getItem: () => "[1, 2, 3]",
+    setItem: () => {}
+  });
+  assert(
+    ps.chunkSize === 2 &&
+      ps.msPerWord === 250 &&
+      ps.orpEnabled === true &&
+      ps.cognitivePause === true &&
+      ps.respectSentenceBoundaries === true &&
+      !Object.prototype.hasOwnProperty.call(arrSettingsStore.getState().settings, "0") &&
+      arrSettingsStore.getState().settings.theme === "light" &&
+      rootArrStore.getState().settings.theme === "light",
+    "SETTINGS-PARTIAL-ARRAY-MIGRATION-HARDENING",
+    "부분/null 설정에서 기본 true(ORP·인지호흡·문장경계) 보존 및 배열 페이로드 키 오염 원천 차단 검증"
   );
 }
 
@@ -2242,7 +2285,7 @@ async function runSuite5BrowserE2E() {
         shell.getAttribute("data-zen-focus") === "true" &&
         focusBtn.getAttribute("aria-pressed") === "true" &&
         getComputedStyle(workspaceGrid).display === "none" &&
-        document.documentElement.scrollWidth <= window.innerWidth;
+        document.documentElement.scrollWidth <= (window.visualViewport ? window.visualViewport.width : window.innerWidth);
 
       document.dispatchEvent(
         new KeyboardEvent("keydown", { key: "f", code: "KeyF", bubbles: true, cancelable: true })
@@ -2285,6 +2328,207 @@ async function runSuite5BrowserE2E() {
       "E2E-COGNITIVE-CALM-AND-ZEN-FOCUS",
       "인출 중 주변 패널 자동 감광(인지비용 절감) · 집중 시야(버튼/F키) 전환 · Ctrl+F 및 입력창 단축키 비간섭 검증",
       JSON.stringify(aeroAndFocusAudit)
+    );
+
+    // 8) Deep Review Hardening:
+    //    - Full Gradient-Stop WCAG AA Contrast (>= 4.5:1 across EVERY stop of Sapphire & Emerald Gel buttons)
+    //    - Strict 320px & 360px non-inflated Zen Focus zero-overflow + Empty-Stage Zen Recovery Dock/Unfold
+    //    - Windows Forced Colors (@media (forced-colors: active)) state visibility + 0px Eye-Fixation Stability
+    await sleep(220);
+    const gradientStopContrast = await cdp.eval(`(() => {
+      function relLum([r, g, b]) {
+        const f = (c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      }
+      function minGradientContrast(el) {
+        const cs = getComputedStyle(el);
+        const fgMatch = cs.color.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+        const fgLum = relLum(fgMatch ? [Number(fgMatch[1]), Number(fgMatch[2]), Number(fgMatch[3])] : [255, 255, 255]);
+        const stops = [...cs.backgroundImage.matchAll(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/g)].map((m) => [
+          Number(m[1]),
+          Number(m[2]),
+          Number(m[3])
+        ]);
+        if (stops.length === 0) return 0;
+        let minCr = Infinity;
+        for (const rgb of stops) {
+          const l2 = relLum(rgb);
+          const cr = (Math.max(fgLum, l2) + 0.05) / (Math.min(fgLum, l2) + 0.05);
+          if (cr < minCr) minCr = cr;
+        }
+        return minCr;
+      }
+      const minPrimary = minGradientContrast(document.getElementById("btn-play-pause"));
+      const minAccent = minGradientContrast(document.getElementById("btn-quick-auto4"));
+      const minActiveTab = minGradientContrast(document.querySelector(".mode-tab.active"));
+      return { minPrimary, minAccent, minActiveTab, minAll: Math.min(minPrimary, minAccent, minActiveTab) };
+    })()`);
+
+    assert(
+      gradientStopContrast.minAll >= 4.5,
+      "E2E-GEL-GRADIENT-STOP-CONTRAST",
+      `푸루티거 에어로 사파이어·에메랄드 광택 젤 전 구간(0%~100% 스톱) WCAG AA 명도 대비 통과 (최소 ${gradientStopContrast.minAll.toFixed(2)}:1 >= 4.5:1)`,
+      JSON.stringify(gradientStopContrast)
+    );
+
+    // Test strict 320px and 360px non-inflated viewport (mobile: false) with Zen Focus ON + Empty Stage Recovery
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 320,
+      height: 760,
+      deviceScaleFactor: 2,
+      mobile: false
+    });
+    await sleep(120);
+    const zen320AndRecovery = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise((r) => setTimeout(r, ms));
+      const shell = document.querySelector(".app-shell");
+      const focusBtn = document.getElementById("btn-focus-toggle");
+      const dock = document.getElementById("zen-restore-dock");
+
+      focusBtn.click(); // Turn Zen Focus ON at 320px
+      await sleepDom(40);
+      const scrollW320 = document.documentElement.scrollWidth;
+      const innerW320 = window.innerWidth;
+      const dockVisibleInZen = getComputedStyle(dock).display !== "none";
+      const speedCols320 = getComputedStyle(document.querySelector(".speed-controls-grid")).gridTemplateColumns.trim().split(/\\s+/).length;
+
+      // Clear input, return to Zen Focus, and press Play -> must auto-unfold Zen Focus & focus #sentence-input!
+      document.getElementById("btn-zen-unfold").click();
+      await sleepDom(30);
+      const unfoldedViaDock = shell.getAttribute("data-zen-focus") === "false";
+
+      document.getElementById("btn-clear-input").click();
+      focusBtn.click(); // Zen Focus ON while empty
+      await sleepDom(30);
+      const emptyPromptMentionsUnfold = (document.querySelector(".empty-slot")?.textContent || "").includes("F");
+      document.getElementById("btn-play-pause").click(); // Attempt play while empty in Zen Focus
+      await sleepDom(30);
+      const autoUnfoldedOnEmptyPlay =
+        shell.getAttribute("data-zen-focus") === "false" &&
+        document.activeElement === document.getElementById("sentence-input") &&
+        !document.getElementById("input-validation-msg").classList.contains("hidden");
+
+      return {
+        noOverflow320: scrollW320 <= innerW320 && speedCols320 === 1,
+        scrollW320,
+        innerW320,
+        dockVisibleInZen,
+        unfoldedViaDock,
+        emptyPromptMentionsUnfold,
+        autoUnfoldedOnEmptyPlay
+      };
+    })()`);
+
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 360,
+      height: 780,
+      deviceScaleFactor: 2,
+      mobile: false
+    });
+    await sleep(100);
+    const zen360StrictOk = await cdp.eval(`(() => {
+      document.getElementById("btn-focus-toggle").click();
+      const ok = document.documentElement.scrollWidth <= window.innerWidth;
+      document.getElementById("btn-focus-toggle").click();
+      return ok;
+    })()`);
+
+    assert(
+      zen320AndRecovery.noOverflow320 &&
+        zen360StrictOk &&
+        zen320AndRecovery.dockVisibleInZen &&
+        zen320AndRecovery.unfoldedViaDock &&
+        zen320AndRecovery.emptyPromptMentionsUnfold &&
+        zen320AndRecovery.autoUnfoldedOnEmptyPlay,
+      "E2E-ZEN-320-360-OVERFLOW-AND-EMPTY-RECOVERY",
+      `집중 시야 320px/360px 가로 넘침 0건(${zen320AndRecovery.scrollW320}px <= ${zen320AndRecovery.innerW320}px) · 하단 펼치기 독 · 빈 문장 재생 시 입력창 자동 복귀 검증`,
+      JSON.stringify({ ...zen320AndRecovery, zen360StrictOk })
+    );
+
+    // Desktop Forced-Colors visibility + 0px Eye-Fixation stability & 1-word-only ORP reticle
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "forced-colors", value: "active" }]
+    });
+    await sleep(120);
+    const forcedColorsAndFixation = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise((r) => setTimeout(r, ms));
+      const ta = document.getElementById("sentence-input");
+      ta.value = "첫째 둘째 셋째 넷째";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("mode-tab-rsvp").click();
+      document.getElementById("chk-orp-guide").checked = true;
+      document.getElementById("chk-orp-guide").dispatchEvent(new Event("change", { bubbles: true }));
+      document.getElementById("chk-loop-playback").checked = false;
+      document.getElementById("chk-loop-playback").dispatchEvent(new Event("change", { bubbles: true }));
+      await sleepDom(220);
+
+      const segActiveBg = getComputedStyle(document.querySelector(".seg-btn.active")).backgroundColor;
+      const segInactiveBg = getComputedStyle(document.querySelector(".seg-btn:not(.active)")).backgroundColor;
+      const chkOnBg = getComputedStyle(document.getElementById("chk-orp-guide")).backgroundColor;
+      const chkOffBg = getComputedStyle(document.getElementById("chk-loop-playback")).backgroundColor;
+      const radioCheckedDot = getComputedStyle(
+        document.querySelector('input[name="speed-scaling"]:checked'),
+        "::after"
+      ).backgroundColor;
+      const atmoHiddenInForced = getComputedStyle(document.querySelector(".aero-atmosphere")).display === "none";
+
+      return {
+        segDistinct: segActiveBg !== segInactiveBg,
+        chkDistinct: chkOnBg !== chkOffBg,
+        radioDotVisible: Boolean(
+          radioCheckedDot &&
+            radioCheckedDot !== "transparent" &&
+            !/^rgba\\([^)]*,\\s*0\\)$/.test(radioCheckedDot)
+        ),
+        atmoHiddenInForced
+      };
+    })()`);
+    await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+    await sleep(100);
+
+    const fixationAndReticle = await cdp.eval(`(() => {
+      document.getElementById("menu-chunk-1").click();
+      document.getElementById("mode-tab-rsvp").click();
+      const topRsvp = document.querySelector(".word-slot").getBoundingClientRect().top;
+      const reticle1Word = getComputedStyle(document.querySelector(".orp-reticle.top")).display !== "none";
+
+      document.getElementById("mode-tab-cued").click();
+      const topCued = document.querySelector(".word-slot").getBoundingClientRect().top;
+      const reticleDuringCue = getComputedStyle(document.querySelector(".orp-reticle.top")).display === "none";
+
+      document.getElementById("mode-tab-rsvp").click();
+      document.getElementById("menu-chunk-2").click();
+      const reticle2WordHidden = getComputedStyle(document.querySelector(".orp-reticle.top")).display === "none";
+
+      return {
+        verticalShiftPx: Math.abs(topCued - topRsvp),
+        reticle1Word,
+        reticleDuringCue,
+        reticle2WordHidden
+      };
+    })()`);
+
+    assert(
+      forcedColorsAndFixation.segDistinct &&
+        forcedColorsAndFixation.chkDistinct &&
+        forcedColorsAndFixation.radioDotVisible &&
+        forcedColorsAndFixation.atmoHiddenInForced &&
+        fixationAndReticle.verticalShiftPx <= 1 &&
+        fixationAndReticle.reticle1Word &&
+        fixationAndReticle.reticleDuringCue &&
+        fixationAndReticle.reticle2WordHidden,
+      "E2E-FORCED-COLORS-AND-ZERO-FIXATION-JUMP",
+      `고대비(forced-colors) 선택 상태 식별 · RSVP↔단서 전환 수직 흔들림 ${fixationAndReticle.verticalShiftPx.toFixed(1)}px · 다단어/단서 ORP 조준선 오표시 차단 검증`,
+      JSON.stringify({ forcedColorsAndFixation, fixationAndReticle })
     );
 
     assert(

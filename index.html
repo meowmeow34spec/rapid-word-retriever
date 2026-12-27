@@ -239,11 +239,11 @@
       </div>
 
       <!-- Focal Word Presentation Arena -->
-      <div id="stage-arena" class="stage-arena" data-chunk-size="1" data-orp="on">
+      <div id="stage-arena" class="stage-arena" data-chunk-size="1" data-orp="on" data-orp-active="true">
         <div class="orp-reticle top" aria-hidden="true"></div>
 
         <!-- Phase Indicator inside Arena (Cue vs Reveal vs Revenge) -->
-        <div id="arena-phase-tag" class="arena-phase-tag hidden">초성 단서 · 먼저 떠올리세요!</div>
+        <div id="arena-phase-tag" class="arena-phase-tag phase-idle" aria-hidden="true">초성 단서 · 먼저 떠올리세요!</div>
 
         <!-- 1, 2, or 3 Distinct Word Slots Render Here -->
         <div id="stage-word-slots" class="stage-word-slots" aria-live="polite" aria-atomic="true">
@@ -456,6 +456,14 @@
         </div>
       </div>
     </section>
+
+    <!-- Zen Focus Unfold Dock (Shown only when data-zen-focus="true") -->
+    <div id="zen-restore-dock" class="zen-restore-dock" aria-label="집중 시야 워크스페이스 복귀 안내">
+      <span class="zen-dock-note">◎ 저인지부하 집중 시야 — 문장 입력창과 장기기억 SRS 보관함이 접혀 있습니다.</span>
+      <button type="button" id="btn-zen-unfold" class="btn btn-small btn-secondary">
+        ◈ 문장 입력 · 보관함 펼치기 (F)
+      </button>
+    </div>
 
     <!-- Bottom Dual Workspace: Sentence Editor & Preview + SRS Long-Term Memory Vault -->
     <div class="workspace-grid">

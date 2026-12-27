@@ -590,38 +590,79 @@
   }
 
   function sanitizeSettingsRecord(baseSettings, patch = {}) {
-    const next = {
-      ...DEFAULT_SETTINGS,
-      ...(baseSettings && typeof baseSettings === "object" ? baseSettings : {}),
-      ...(patch && typeof patch === "object" ? patch : {})
+    const safeBase =
+      baseSettings && typeof baseSettings === "object" && !Array.isArray(baseSettings)
+        ? baseSettings
+        : {};
+    const safePatch =
+      patch && typeof patch === "object" && !Array.isArray(patch) ? patch : {};
+
+    const pickDefined = (key) => {
+      if (
+        Object.prototype.hasOwnProperty.call(safePatch, key) &&
+        safePatch[key] !== undefined &&
+        safePatch[key] !== null
+      ) {
+        return safePatch[key];
+      }
+      if (
+        Object.prototype.hasOwnProperty.call(safeBase, key) &&
+        safeBase[key] !== undefined &&
+        safeBase[key] !== null
+      ) {
+        return safeBase[key];
+      }
+      return DEFAULT_SETTINGS[key];
     };
-    next.chunkSize = ChunkEngine.clampChunkSize(next.chunkSize);
-    const msNum = Number(next.msPerWord);
-    next.msPerWord = Math.max(
-      40,
-      Math.min(5000, Math.round(Number.isFinite(msNum) && msNum > 0 ? msNum : 250))
-    );
-    next.speedScalingMode = next.speedScalingMode === "fixed" ? "fixed" : "proportional";
-    next.cognitivePause = Boolean(next.cognitivePause);
-    next.respectSentenceBoundaries = Boolean(next.respectSentenceBoundaries);
-    if (!["chosung", "firstChar", "blind"].includes(next.cueStyle)) {
-      next.cueStyle = "chosung";
-    }
-    const ratioNum = Number(next.cueRatio);
-    next.cueRatio = Math.max(
-      0.25,
-      Math.min(0.8, Number.isFinite(ratioNum) && ratioNum > 0 ? ratioNum : 0.55)
-    );
-    const densityNum = Number(next.clozeDensity);
-    next.clozeDensity = Math.max(
-      0.2,
-      Math.min(1.0, Number.isFinite(densityNum) && densityNum > 0 ? densityNum : 0.4)
-    );
-    next.orpEnabled = Boolean(next.orpEnabled);
-    next.theme = next.theme === "dark" ? "dark" : "light";
-    next.soundEnabled = Boolean(next.soundEnabled);
-    next.ttsEnabled = Boolean(next.ttsEnabled);
-    return next;
+
+    const pickBool = (key) => {
+      if (
+        Object.prototype.hasOwnProperty.call(safePatch, key) &&
+        typeof safePatch[key] === "boolean"
+      ) {
+        return safePatch[key];
+      }
+      if (
+        Object.prototype.hasOwnProperty.call(safeBase, key) &&
+        typeof safeBase[key] === "boolean"
+      ) {
+        return safeBase[key];
+      }
+      return DEFAULT_SETTINGS[key];
+    };
+
+    const msNum = Number(pickDefined("msPerWord"));
+    const ratioNum = Number(pickDefined("cueRatio"));
+    const densityNum = Number(pickDefined("clozeDensity"));
+    const rawCueStyle = pickDefined("cueStyle");
+    const rawTheme = pickDefined("theme");
+    const rawScaling = pickDefined("speedScalingMode");
+
+    return {
+      chunkSize: ChunkEngine.clampChunkSize(pickDefined("chunkSize")),
+      msPerWord: Math.max(
+        40,
+        Math.min(5000, Math.round(Number.isFinite(msNum) && msNum > 0 ? msNum : 250))
+      ),
+      speedScalingMode: rawScaling === "fixed" ? "fixed" : "proportional",
+      cognitivePause: pickBool("cognitivePause"),
+      respectSentenceBoundaries: pickBool("respectSentenceBoundaries"),
+      cueStyle: ["chosung", "firstChar", "blind"].includes(rawCueStyle)
+        ? rawCueStyle
+        : "chosung",
+      cueRatio: Math.max(
+        0.25,
+        Math.min(0.8, Number.isFinite(ratioNum) && ratioNum > 0 ? ratioNum : 0.55)
+      ),
+      clozeDensity: Math.max(
+        0.2,
+        Math.min(1.0, Number.isFinite(densityNum) && densityNum > 0 ? densityNum : 0.4)
+      ),
+      orpEnabled: pickBool("orpEnabled"),
+      theme: rawTheme === "dark" ? "dark" : "light",
+      soundEnabled: pickBool("soundEnabled"),
+      ttsEnabled: pickBool("ttsEnabled")
+    };
   }
 
   function sanitizeStatsRecord(rawStats) {
@@ -661,14 +702,19 @@
 
       try {
         const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== "object") return base;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return base;
 
-        if (parsed.settings && typeof parsed.settings === "object") {
+        const needsV2Migration = !(Number(parsed.version) >= 2);
+        if (
+          parsed.settings &&
+          typeof parsed.settings === "object" &&
+          !Array.isArray(parsed.settings)
+        ) {
           base.settings = sanitizeSettingsRecord(DEFAULT_SETTINGS, parsed.settings);
-          // Migrate legacy v1 dark-slate default to v2 Frutiger Aero daylight once while preserving all other settings
-          if (!(Number(parsed.version) >= 2)) {
-            base.settings.theme = DEFAULT_SETTINGS.theme;
-          }
+        }
+        // Migrate legacy v1 dark-slate default to v2 Frutiger Aero daylight once while preserving all other settings
+        if (needsV2Migration) {
+          base.settings.theme = DEFAULT_SETTINGS.theme;
         }
 
         if (Array.isArray(parsed.passages)) {
@@ -683,8 +729,12 @@
             .filter(Boolean);
         }
 
-        if (parsed.stats && typeof parsed.stats === "object") {
+        if (parsed.stats && typeof parsed.stats === "object" && !Array.isArray(parsed.stats)) {
           base.stats = sanitizeStatsRecord(parsed.stats);
+        }
+
+        if (needsV2Migration) {
+          adapter.setItem(STORAGE_KEY, JSON.stringify(base));
         }
       } catch (_) {
         return createInitialState();
@@ -902,7 +952,7 @@
       return JSON.stringify(
         {
           app: "rapid-word-retriever",
-          version: 1,
+          version: 2,
           exportedAt: new Date().toISOString(),
           data: state
         },

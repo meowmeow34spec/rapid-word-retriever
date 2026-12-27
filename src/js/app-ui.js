@@ -58,6 +58,7 @@
       appShell: document.querySelector(".app-shell"),
       btnQuickAuto4: document.getElementById("btn-quick-auto4"),
       btnFocusToggle: document.getElementById("btn-focus-toggle"),
+      btnZenUnfold: document.getElementById("btn-zen-unfold"),
       btnSoundToggle: document.getElementById("btn-sound-toggle"),
       btnTtsToggle: document.getElementById("btn-tts-toggle"),
       btnThemeToggle: document.getElementById("btn-theme-toggle"),
@@ -290,6 +291,11 @@
         el.btnFocusToggle.setAttribute("aria-pressed", String(zenFocusEnabled));
         el.btnFocusToggle.textContent = zenFocusEnabled ? "◎ 집중 시야 ON" : "◎ 집중 시야";
       }
+      const snap = controller.getSnapshot();
+      if (!snap.currentChunk || snap.totalChunks === 0) {
+        renderWordSlots(snap);
+        renderSentenceContext(snap);
+      }
       if (announce) {
         showToast(
           zenFocusEnabled
@@ -297,6 +303,16 @@
             : "전체 워크스페이스 시야로 복귀했습니다."
         );
       }
+    }
+
+    function revealEditorOnEmptyAttempt() {
+      if (zenFocusEnabled) {
+        applyZenFocus(false, false);
+      }
+      showToast("인출할 단어가 없습니다. 문장을 입력하거나 예시 프리셋을 선택해 주세요.");
+      try {
+        el.sentenceInput.focus();
+      } catch (_) {}
     }
 
     function syncHeaderTogglesUI() {
@@ -363,20 +379,47 @@
 
       const chunk = snapshot.currentChunk;
       el.stageArena.setAttribute("data-chunk-size", String(snapshot.config.chunkSize));
+      const isMaskedOrCue =
+        snapshot.status === "cloze_prompt" ||
+        snapshot.isCurrentChunkMasked ||
+        (snapshot.effectiveMode === "cued" && snapshot.subPhase === "cue");
+      const showSingleOrpReticle =
+        Boolean(chunk && snapshot.totalChunks > 0) &&
+        snapshot.config.chunkSize === 1 &&
+        chunk.words.length === 1 &&
+        !isMaskedOrCue &&
+        snapshot.status !== "completed";
+      el.stageArena.setAttribute("data-orp-active", showSingleOrpReticle ? "true" : "false");
 
       if (!chunk || snapshot.totalChunks === 0) {
         const empty = document.createElement("div");
         empty.className = "word-slot empty-slot";
-        empty.textContent = "아래에 암기·인출할 문장을 입력해 주세요.";
+        empty.textContent = zenFocusEnabled
+          ? "문장이 비어 있습니다 · 클릭하거나 F키로 입력창 열기"
+          : "아래에 암기·인출할 문장을 입력해 주세요.";
+        empty.addEventListener("click", () => {
+          if (zenFocusEnabled) {
+            applyZenFocus(false, false);
+          }
+          try {
+            el.sentenceInput.focus();
+          } catch (_) {}
+        });
         container.appendChild(empty);
-        el.arenaPhaseTag.classList.add("hidden");
+        el.arenaPhaseTag.textContent = "대기";
+        el.arenaPhaseTag.className = "arena-phase-tag phase-idle";
+        el.arenaPhaseTag.setAttribute("aria-hidden", "true");
         return;
       }
 
-      // Phase Banner Tag
-      if (snapshot.inRevengePhase) {
+      // Phase Banner Tag (reserves single-line slot via .phase-idle during RSVP/reveal-idle for 0px vertical eye jump)
+      if (snapshot.status === "completed") {
+        el.arenaPhaseTag.className = "arena-phase-tag hidden";
+        el.arenaPhaseTag.setAttribute("aria-hidden", "true");
+      } else if (snapshot.inRevengePhase) {
         el.arenaPhaseTag.textContent = `✦ 오답 하이퍼코렉션 재인출 (남은 취약 묶음 ${snapshot.revengeRemaining}개)`;
         el.arenaPhaseTag.className = "arena-phase-tag revenge";
+        el.arenaPhaseTag.removeAttribute("aria-hidden");
       } else if (snapshot.effectiveMode === "cued" && snapshot.subPhase === "cue") {
         const cueName =
           snapshot.effectiveCueStyle === "firstChar"
@@ -386,9 +429,11 @@
               : "초성·이니셜 단서";
         el.arenaPhaseTag.textContent = `◈ ${cueName} · 정답 노출 전 먼저 떠올리세요!`;
         el.arenaPhaseTag.className = "arena-phase-tag";
+        el.arenaPhaseTag.removeAttribute("aria-hidden");
       } else if (snapshot.effectiveMode === "cued" && snapshot.subPhase === "reveal") {
         el.arenaPhaseTag.textContent = "✓ 정답 확인 및 기억 강화";
         el.arenaPhaseTag.className = "arena-phase-tag reveal";
+        el.arenaPhaseTag.removeAttribute("aria-hidden");
       } else if (snapshot.status === "cloze_prompt" || snapshot.isCurrentChunkMasked) {
         const hintDesc =
           snapshot.status !== "cloze_prompt"
@@ -400,8 +445,11 @@
                 : "2차 힌트: 첫 글자 단서";
         el.arenaPhaseTag.textContent = `◎ ${hintDesc}`;
         el.arenaPhaseTag.className = "arena-phase-tag";
+        el.arenaPhaseTag.removeAttribute("aria-hidden");
       } else {
-        el.arenaPhaseTag.classList.add("hidden");
+        el.arenaPhaseTag.textContent = "고속 각인";
+        el.arenaPhaseTag.className = "arena-phase-tag phase-idle";
+        el.arenaPhaseTag.setAttribute("aria-hidden", "true");
       }
 
       // Render 1, 2, or 3 separated word cards!
@@ -460,8 +508,9 @@
 
       const chunk = snapshot.currentChunk;
       if (!chunk || snapshot.totalSentences === 0) {
-        el.sentenceContextBar.textContent =
-          "문장을 입력하거나 아래 예시 프리셋을 선택해 인출 훈련을 시작하세요.";
+        el.sentenceContextBar.textContent = zenFocusEnabled
+          ? "집중 시야 모드 — [문장 입력 · 보관함 펼치기 (F)]를 눌러 문장을 입력하거나 프리셋을 선택하세요."
+          : "문장을 입력하거나 아래 예시 프리셋을 선택해 인출 훈련을 시작하세요.";
         return;
       }
 
@@ -1248,7 +1297,10 @@
     el.btnQuickAuto4.addEventListener("click", () => {
       clearClozeAutoAdvance(false);
       cancelSpeech();
-      if (!applyEditorTextToController(controller.getSnapshot().isDrillDoc)) return;
+      if (!applyEditorTextToController(controller.getSnapshot().isDrillDoc)) {
+        revealEditorOnEmptyAttempt();
+        return;
+      }
       controller.setMode("auto4", true);
       showToast("✦ 4단계 장기기억 자동 안착 루프를 시작합니다!");
     });
@@ -1297,13 +1349,19 @@
         return;
       }
       if (snap.status !== "playing" && snap.status !== "step_transition") {
-        if (!applyEditorTextToController(false)) return;
+        if (!applyEditorTextToController(false)) {
+          revealEditorOnEmptyAttempt();
+          return;
+        }
       }
       controller.togglePlayPause();
     });
 
     el.btnRestart.addEventListener("click", () => {
-      if (!applyEditorTextToController(false)) return;
+      if (!applyEditorTextToController(false)) {
+        revealEditorOnEmptyAttempt();
+        return;
+      }
       controller.restart();
     });
 
@@ -1719,6 +1777,12 @@
       });
     }
 
+    if (el.btnZenUnfold) {
+      el.btnZenUnfold.addEventListener("click", () => {
+        applyZenFocus(false, true);
+      });
+    }
+
     el.btnThemeToggle.addEventListener("click", () => {
       const curr = el.html.getAttribute("data-theme") === "light" ? "light" : "dark";
       applyTheme(curr === "dark" ? "light" : "dark");
@@ -1881,7 +1945,10 @@
           controller.confirmClozeContinue();
         } else {
           if (snap.status !== "playing" && snap.status !== "step_transition") {
-            if (!applyEditorTextToController(false)) return;
+            if (!applyEditorTextToController(false)) {
+              revealEditorOnEmptyAttempt();
+              return;
+            }
           }
           controller.togglePlayPause();
         }
@@ -1914,7 +1981,10 @@
         controller.rateMentalRecall(Number(e.key));
       } else if (e.key === "r" || e.key === "R" || e.code === "KeyR") {
         e.preventDefault();
-        if (!applyEditorTextToController(false)) return;
+        if (!applyEditorTextToController(false)) {
+          revealEditorOnEmptyAttempt();
+          return;
+        }
         controller.restart();
       }
     });
