@@ -234,6 +234,45 @@ async function runSuite2ChunkEngine() {
     "PERF",
     `대용량 5,000단어 토크나이징 및 청킹 성능 (${elapsed.toFixed(1)}ms < 250ms)`
   );
+
+  // Personal middle initials ("John F. Kennedy"), 1-syllable Korean sentences ("네. 알겠습니다."), & Korean list items ("가. 첫째.")
+  const nameAndKorSents = ChunkEngine.splitSentences(
+    "John F. Kennedy tested active recall. 네. 알겠습니다.\n가. 첫째 항목입니다. 나. 둘째 항목입니다."
+  );
+  assert(
+    nameAndKorSents.length === 5 &&
+      nameAndKorSents[0] === "John F. Kennedy tested active recall." &&
+      nameAndKorSents[1] === "네." &&
+      nameAndKorSents[2] === "알겠습니다." &&
+      nameAndKorSents[3].startsWith("가. 첫째") &&
+      nameAndKorSents[4].startsWith("나. 둘째"),
+    "SENT-INITIAL-KOR",
+    "영문 인명 이니셜(John F. Kennedy) 오분할 방지 · 1음절 한국어 문장(네.) 정상 분리 · 한글 목차(가./나.) 보존",
+    JSON.stringify(nameAndKorSents)
+  );
+
+  // Unspaced CJK with internal punctuation (Japanese sentence containing "、")
+  const cjkDoc = ChunkEngine.buildChunks(
+    "短期記憶を長期記憶に定着させるには、能動的な想起が不可欠である。",
+    { chunkSize: 2 }
+  );
+  assert(
+    cjkDoc.totalWords >= 4 && cjkDoc.totalChunks >= 2,
+    "CJK-COMMA-SEGMENT",
+    `쉼표(、) 포함 무공백 CJK 문장 자동 형태소 분해 (${cjkDoc.totalWords}단어 · ${cjkDoc.totalChunks}묶음)`
+  );
+
+  // Dedicated Weak-Chunk Drill builder preserves multi-word weak chunks independently
+  const drillDoc = ChunkEngine.buildDrillChunks(["해마는 이를 핵심", "전이시킨다."], 1);
+  assert(
+    drillDoc.totalChunks === 2 &&
+      drillDoc.chunks[0].wordCount === 3 &&
+      drillDoc.chunks[0].text === "해마는 이를 핵심" &&
+      drillDoc.chunks[1].wordCount === 1 &&
+      drillDoc.chunks[1].text === "전이시킨다.",
+    "DRILL-CHUNKS",
+    "취약 청크 집중 훈련 전용 빌더가 3단어/1단어 원본 단위를 훼손·이중마침표 없이 보존"
+  );
 }
 
 /* ==========================================================================
@@ -285,6 +324,28 @@ async function runSuite3MemorySystem() {
       missTypo.diff[0].char === "장",
     "EVAL-DIFF",
     "오답 시 글자 단위 하이퍼코렉션 Diff 정확 추출"
+  );
+
+  // LCS prefix-omission alignment, internal middle-dot separator, & Korean postposition (조사) stem tolerance
+  const prefixMiss = MemorySystem.evaluateRecallAttempt({ text: "장기기억" }, "기억");
+  const korStemOk = MemorySystem.evaluateRecallAttempt({ text: "장기기억으로!" }, "장기기억");
+  const kor1SylGuard = MemorySystem.evaluateRecallAttempt({ text: "사이" }, "사");
+  const midDotOk = MemorySystem.evaluateRecallAttempt({ text: "초성·첫글자" }, "초성 첫글자");
+  assert(
+    prefixMiss.isCorrect === false &&
+      prefixMiss.diff[0].status === "missing" &&
+      prefixMiss.diff[2].status === "match" &&
+      prefixMiss.similarity === 0.5,
+    "EVAL-LCS-DIFF",
+    "앞글자 누락('장기기억' vs '기억') 시 LCS 정렬로 뒷부분 일치(50%) 정확 보존"
+  );
+  assert(
+    korStemOk.isCorrect === true &&
+      korStemOk.matchedViaStem === true &&
+      kor1SylGuard.isCorrect === false &&
+      midDotOk.isCorrect === true,
+    "EVAL-KOR-STEM",
+    "2음절 이상 한국어 조사 생략('장기기억으로'<-'장기기억') 및 가운뎃점('초성·첫글자') 허용 & 1음절 오탐('사이'<-'사') 차단"
   );
 
   // SRS progression & forgetting curve decay
@@ -366,6 +427,16 @@ async function runSuite3MemorySystem() {
     "오답 취약 청크 3회 연속 능동 회상 성공 시 자동 졸업 확인"
   );
 
+  // Pin -> immediate Unpin of never-missed chunk must leave zero ghost weak chunks
+  const pinTestStore = MemorySystem.createMemoryStore({ getItem: () => null, setItem: () => {} });
+  pinTestStore.togglePinChunk("잠깐핀고정", { chunkSize: 1 });
+  const afterUnpin = pinTestStore.togglePinChunk("잠깐핀고정", { chunkSize: 1 });
+  assert(
+    afterUnpin.pinned === false && pinTestStore.getState().weakChunks.length === 0,
+    "PIN-UNPIN-CLEAN",
+    "오답 이력 없는 단어 핀 고정 후 즉시 해제 시 취약 목록에 유령 항목이 남지 않음"
+  );
+
   // JSON Import / Bad JSON handling
   const freshStore = MemorySystem.createMemoryStore( { getItem: () => null, setItem: () => {} } );
   const badImport = freshStore.importBackupJson("not-a-json");
@@ -423,14 +494,15 @@ async function runSuite4PlaybackController() {
 
   const PlaybackController = require(path.join(ROOT_DIR, "src/js/playback-controller.js"));
 
-  // Speed math & clamping
+  // Speed math & clamping (including empty-string fallback protection!)
   assert(
     PlaybackController.msToWpm(250) === 240 &&
       PlaybackController.wpmToMs(240) === 250 &&
       PlaybackController.clampMsPerWord(-10) === 40 &&
-      PlaybackController.clampMsPerWord(99999) === 5000,
+      PlaybackController.clampMsPerWord(99999) === 5000 &&
+      PlaybackController.clampMsPerWord("", 320) === 320,
     "SPEED-MATH",
-    "ms <-> WPM 양방향 변환 및 경계값(40ms~5000ms) 클램핑 정확"
+    "ms <-> WPM 양방향 변환 · 경계값(40~5000ms) 클램핑 · 빈 문자열 기존 속도 보존 정확"
   );
 
   const mockChunk3 = { wordCount: 3, charCount: 9, hasTerminalPunct: false, hasClausePunct: false };
@@ -533,20 +605,21 @@ async function runSuite4PlaybackController() {
   }
   assert(ctrl.getSnapshot().status === "cloze_prompt", "CLOZE-STOP", "빈칸 타겟 도달 시 능동 회상 프롬프트 정지");
 
-  // Switching chunkSize mid-cloze_prompt must NOT drop into paused reveal leak!
-  ctrl.setChunkSize(3);
-  while (ctrl.getSnapshot().status === "playing" && waitGuard++ < 60) {
-    clock.advanceBy(50);
-  }
+  // Switching chunkSize mid-cloze_prompt must NEVER synchronously leak into playing/reveal!
+  const snapAfterSwitch3 = ctrl.setChunkSize(3);
   assert(
-    ctrl.getSnapshot().status === "cloze_prompt" && ctrl.getSnapshot().subPhase === "cloze_hidden",
+    snapAfterSwitch3.status === "cloze_prompt" &&
+      snapAfterSwitch3.subPhase === "cloze_hidden" &&
+      snapAfterSwitch3.isCurrentChunkMasked === true,
     "CLOZE-CHUNK-SWITCH-NO-LEAK",
-    "빈칸 인출 대기 중 단어 묶음 단위(2->3단어) 변경 시 정답 노출 없이 빈칸 상태 유지"
+    "빈칸 인출 대기 중 단어 묶음 단위(2->3단어) 변경 즉시(0ms) 정답 노출 없이 빈칸 상태 엄격 유지"
   );
-  ctrl.setChunkSize(2);
-  while (ctrl.getSnapshot().status === "playing" && waitGuard++ < 90) {
-    clock.advanceBy(50);
-  }
+  const snapAfterSwitch2 = ctrl.setChunkSize(2);
+  assert(
+    snapAfterSwitch2.status === "cloze_prompt" && snapAfterSwitch2.subPhase === "cloze_hidden",
+    "CLOZE-CHUNK-SWITCH-BACK",
+    "빈칸 인출 대기 중 3->2단어 재전환 시에도 즉시 빈칸 상태 유지"
+  );
 
   const firstTargetText = ctrl.getSnapshot().currentChunk.text;
   clock.advanceBy(780); // Simulate exact 780ms thinking time
@@ -605,6 +678,65 @@ async function runSuite4PlaybackController() {
       visitedSteps.has(4),
     "AUTO4-PIPELINE",
     "4단계 장기기억 자동 안착 루프(1.각인 -> 2.초성단서 -> 3.블라인드 -> 4.능동회상) 전 단계 완주"
+  );
+
+  // Regression: Changing speed while paused must NOT reuse stale multi-second remainingPhaseMs
+  ctrl.setMode("rsvp", false);
+  ctrl.setChunkSize(1);
+  ctrl.setSpeedMs(5000);
+  ctrl.play();
+  clock.advanceBy(100); // 4900ms would have remained at old speed
+  ctrl.pause();
+  ctrl.setSpeedMs(100); // Change speed to 100ms while paused
+  ctrl.play();
+  clock.advanceBy(110); // Should have advanced to chunk 1 at 100ms, NOT stuck for 4900ms!
+  assert(
+    ctrl.getSnapshot().currentIndex === 1,
+    "PAUSE-SPEED-FRESH",
+    "일시정지 중 속도 변경(5000ms->100ms) 후 재개 시 구 잔여시간(4900ms) 고착 없이 새 속도로 즉시 진행"
+  );
+  ctrl.pause();
+
+  // Regression: Sub-60ms (40ms) Cued mode exact timing without 50ms floor inflation
+  ctrl.updateConfig({ speedScalingMode: "fixed", cognitivePause: false });
+  ctrl.setSpeedMs(40);
+  ctrl.setText("고속");
+  ctrl.setMode("cued", true);
+  clock.advanceBy(40);
+  assert(
+    ctrl.getSnapshot().status === "completed",
+    "CUED-40MS-EXACT",
+    "초고속 40ms 초성 선행 인출 모드에서 25ms+25ms 지연 없이 정확히 40ms(22ms+18ms)에 완료"
+  );
+
+  // Regression: auto4 step_transition config/chunkSize change must NOT deadlock with 0 timers
+  ctrl.setText("하나 둘. 셋 넷.");
+  ctrl.setSpeedMs(100);
+  ctrl.setChunkSize(2);
+  ctrl.setMode("auto4", true);
+  clock.advanceBy(200); // Passes 2 chunks -> enters step_transition (850ms)
+  const enteredTransition = ctrl.getSnapshot().status === "step_transition";
+  ctrl.updateConfig({ respectSentenceBoundaries: false });
+  ctrl.setChunkSize(1);
+  clock.advanceBy(1000);
+  assert(
+    enteredTransition &&
+      (ctrl.getSnapshot().status === "playing" || ctrl.getSnapshot().auto4Step?.step >= 2),
+    "AUTO4-TRANSITION-RESILIENT",
+    "4단계 자동 안착 단계 전환(step_transition) 중 설정/단어수 변경 시 타이머 데드락 없이 연속 진행"
+  );
+
+  // Regression: Weak-Chunk Drill preserves 3-word weak chunk & leaves normal clozeDensity intact
+  ctrl.updateConfig({ clozeDensity: 0.4 });
+  ctrl.setChunkSize(1);
+  const drillSnap = ctrl.startWeakDrill(["해마는 이를 핵심", "전이시킨다."], true);
+  assert(
+    drillSnap.status === "cloze_prompt" &&
+      drillSnap.totalChunks === 2 &&
+      drillSnap.currentChunk.wordCount === 3 &&
+      drillSnap.config.clozeDensity === 0.4,
+    "WEAK-DRILL-ISOLATION",
+    "취약 청크 집중 타격 실행 시 1단어 모드에서도 3단어 취약 청크 원형 출제 및 기존 빈칸 밀도(40%) 오염 방지"
   );
 
   ctrl.destroy();
@@ -940,7 +1072,189 @@ async function runSuite5BrowserE2E() {
       `초성 단서 렌더링(${ltmFlowResults.cuePreview.join(", ")}), 빈칸 타이핑 능동 회상, 취약 핀 및 SRS 보관함 저장 검증`
     );
 
-    // 5) XSS Injection Defense + Long Unbroken Token + Dark/Light Theme + 360x640 Mobile Zero-Overflow
+    // 5) Regression E2E: HTML5 Speed Validity, Shortcut Non-Hijack, Modal Isolation, IME Guard,
+    //    Preview Live Update, Empty-Editor Reset, Weak-Drill 3-Word Graduation, SRS Idempotency & FileReader Import/Export
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 860,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+
+    const regressionE2E = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise(r => setTimeout(r, ms));
+      const msInput = document.getElementById("speed-ms-input");
+      const wpmInput = document.getElementById("speed-wpm-input");
+
+      // A) HTML5 constraint validation on 240 WPM & 167ms preset & empty-blur safety
+      wpmInput.value = "240";
+      wpmInput.dispatchEvent(new Event("change", { bubbles: true }));
+      const wpm240Valid = wpmInput.validity.valid && !wpmInput.validity.stepMismatch;
+
+      document.querySelector('.preset-chip[data-ms="167"]').click();
+      const ms167Valid = msInput.validity.valid && !msInput.validity.stepMismatch;
+
+      msInput.value = "";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+      const emptyBlurPreserved167 = Number(msInput.value) === 167;
+
+      // B) Browser shortcuts Ctrl+R / Ctrl+P must NOT be hijacked
+      const ctrlR = new KeyboardEvent("keydown", { key: "r", code: "KeyR", ctrlKey: true, bubbles: true, cancelable: true });
+      document.dispatchEvent(ctrlR);
+      const ctrlP = new KeyboardEvent("keydown", { key: "p", code: "KeyP", ctrlKey: true, bubbles: true, cancelable: true });
+      document.dispatchEvent(ctrlP);
+      const noShortcutHijack = !ctrlR.defaultPrevented && !ctrlP.defaultPrevented;
+
+      // C) Shortcuts Modal blocks background shortcuts while open
+      const ta = document.getElementById("sentence-input");
+      ta.value = "첫째 둘째 셋째";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("mode-tab-rsvp").click();
+      document.getElementById("btn-shortcuts-open").click();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+      const statusWhileModalOpen = window.__NeuroRetrieverApp.controller.getSnapshot().status;
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+      const modalClosedOnEsc = document.getElementById("shortcuts-modal").classList.contains("hidden");
+
+      // D) Preview chips update when middle word changes & estimated time updates on cognitive pause toggle
+      document.getElementById("menu-chunk-1").click();
+      ta.value = "첫째 바뀐둘째 셋째.";
+      window.__NeuroRetrieverApp.applyEditorTextToController(false);
+      const updatedChip2 = document.querySelectorAll(".preview-chunk-chip")[1]?.textContent || "";
+      const estBeforeToggle = document.getElementById("preview-est-time").textContent;
+      document.getElementById("chk-cognitive-pause").click();
+      const estAfterToggle = document.getElementById("preview-est-time").textContent;
+
+      // E) Empty textarea clears stage, stats, and preview chips cleanly
+      ta.value = "";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      await sleepDom(180);
+      const emptyStats = document.getElementById("editor-live-stats").textContent;
+      const hasEmptySlot = Boolean(document.querySelector("#stage-word-slots .empty-slot"));
+
+      // F) Pre-start Cloze tab masks target chunk 0 & Korean IME isComposing Enter does not prematurely submit
+      ta.value = "장기기억으로!";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("mode-tab-cloze").click();
+      const preStartMasked = Boolean(document.querySelector("#stage-word-slots .cloze-slot"));
+      document.getElementById("btn-play-pause").click();
+      const ansInput = document.getElementById("cloze-answer-input");
+      const imeEnter = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", isComposing: true, bubbles: true, cancelable: true });
+      ansInput.dispatchEvent(imeEnter);
+      const imeEnterPrevented = imeEnter.defaultPrevented;
+
+      // Submit Korean bare stem "장기기억" for "장기기억으로!" -> accepted!
+      ansInput.value = "장기기억";
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      const stemAccepted = window.__NeuroRetrieverApp.controller.getSnapshot().lastClozeFeedback?.isCorrect === true;
+      await sleepDom(620); // Completes 1-chunk cloze session!
+
+      // G) Repeated clicks on #btn-complete-save-srs must record SRS review ONLY ONCE (reviewCount === 1, not 3)
+      document.getElementById("passage-title-input").value = "중복클릭방어문장";
+      document.getElementById("btn-complete-save-srs").click();
+      document.getElementById("btn-complete-save-srs").click();
+      document.getElementById("btn-complete-save-srs").click();
+      const savedEntry = window.__NeuroRetrieverApp.store.getState().passages.find(p => p.title === "중복클릭방어문장");
+      const srsRecordedOnce = Boolean(savedEntry && savedEntry.reviewCount === 1 && savedEntry.stage <= 2);
+
+      // H) Real Browser Blob Download (#btn-export-json) & Real Browser FileReader Import (#input-import-json)
+      let exportedDownloadName = "";
+      let exportedBlobUrl = "";
+      const origClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        exportedDownloadName = this.download;
+        exportedBlobUrl = this.href;
+      };
+      document.getElementById("btn-export-json").click();
+      HTMLAnchorElement.prototype.click = origClick;
+      const exportedText = exportedBlobUrl ? await (await fetch(exportedBlobUrl)).text() : "";
+      const exportedParsed = exportedText ? JSON.parse(exportedText) : null;
+
+      const fileInput = document.getElementById("input-import-json");
+      const customBackup = JSON.stringify({
+        app: "rapid-word-retriever",
+        version: 1,
+        data: {
+          passages: [{ id: "imp_1", title: "임포트복원문장", text: "파일리더 복원 성공 검증", stage: 2, reviewCount: 2 }],
+          weakChunks: [{ id: "wc_imp", text: "해마 시냅스 강화", chunkSize: 3, missCount: 1, hitStreak: 2, pinned: false }]
+        }
+      });
+      const dt = new DataTransfer();
+      dt.items.add(new File([customBackup], "backup.json", { type: "application/json" }));
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleepDom(120);
+
+      const importedTitle = window.__NeuroRetrieverApp.store.getState().passages[0]?.title || "";
+
+      // I) Multi-word Weak Chunk Drill in 1-word mode graduates 3-word weak chunk on 3rd streak!
+      document.getElementById("menu-chunk-1").click();
+      document.getElementById("btn-drill-weak").click();
+      const drillRendered3Slots = document.querySelectorAll("#stage-word-slots .word-slot").length === 3;
+      ansInput.value = "해마 시냅스 강화";
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      const weakGraduated = window.__NeuroRetrieverApp.store.getState().weakChunks.length === 0;
+
+      return {
+        wpm240Valid,
+        ms167Valid,
+        emptyBlurPreserved167,
+        noShortcutHijack,
+        statusWhileModalOpen,
+        modalClosedOnEsc,
+        updatedChip2,
+        estChanged: estBeforeToggle !== estAfterToggle,
+        emptyStats,
+        hasEmptySlot,
+        preStartMasked,
+        imeEnterPrevented,
+        stemAccepted,
+        srsRecordedOnce,
+        exportedOk: Boolean(exportedDownloadName && exportedParsed?.app === "rapid-word-retriever"),
+        importedTitle,
+        drillRendered3Slots,
+        weakGraduated
+      };
+    })()`);
+
+    assert(
+      regressionE2E.wpm240Valid && regressionE2E.ms167Valid && regressionE2E.emptyBlurPreserved167,
+      "E2E-SPEED-VALIDITY",
+      "커스텀 속도 숫자 입력(240WPM, 167ms) HTML5 stepMismatch 0건 및 빈칸 포커스 해제 시 기존 속도 유지"
+    );
+    assert(
+      regressionE2E.noShortcutHijack &&
+        regressionE2E.statusWhileModalOpen === "idle" &&
+        regressionE2E.modalClosedOnEsc,
+      "E2E-SHORTCUT-SAFETY",
+      "브라우저 기본 단축키(Ctrl+R/Ctrl+P) 비간섭 및 단축키 모달 열림 중 배경 재생 차단 확인"
+    );
+    assert(
+      regressionE2E.updatedChip2.includes("바뀐둘째") &&
+        regressionE2E.estChanged &&
+        regressionE2E.emptyStats === "0문장 · 0단어 · 0묶음" &&
+        regressionE2E.hasEmptySlot,
+      "E2E-EDITOR-PREVIEW-SYNC",
+      "문장 중간 단어 수정 시 미리보기 즉시 갱신 · 인지 호흡 토글 시간 반영 · 입력 삭제 시 스테이지 초기화"
+    );
+    assert(
+      regressionE2E.preStartMasked &&
+        regressionE2E.imeEnterPrevented &&
+        regressionE2E.stemAccepted &&
+        regressionE2E.srsRecordedOnce,
+      "E2E-CLOZE-IME-SRS",
+      "빈칸 탭 시작 전 정답 마스킹 · 한글 IME 조합 중 Enter 오제출 방지 · 한국어 조사 어근 채점 · SRS 중복 승급 차단"
+    );
+    assert(
+      regressionE2E.exportedOk &&
+        regressionE2E.importedTitle === "임포트복원문장" &&
+        regressionE2E.drillRendered3Slots &&
+        regressionE2E.weakGraduated,
+      "E2E-BACKUP-WEAKDRILL",
+      "실제 브라우저 Blob JSON 다운로드 · FileReader 파일 가져오기 복원 · 3단어 취약 청크 원형 출제 및 3연속 졸업 검증"
+    );
+
+    // 6) XSS Injection Defense + Long Unbroken Token + Dark/Light Theme + 360x640 Mobile Zero-Overflow
     await cdp.eval(`(() => {
       const xssAndLong = '<img src=x onerror="window.__xss=1"> <script>window.__xss=2</script> ' + '초장문단어오버플로우방지테스트'.repeat(5);
       const input = document.getElementById("sentence-input");

@@ -20,9 +20,16 @@
 
   const ABBREVIATIONS = new Set([
     "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "vs.", "etc.",
-    "e.g.", "i.e.", "fig.", "no.", "st.", "mt.", "inc.", "ltd.", "co.",
+    "e.g.", "i.e.", "fig.", "no.", "st.", "mt.", "inc.", "ltd.", "co.", "corp.",
+    "p.", "pp.", "vol.", "ch.", "sec.", "al.", "cf.", "ed.", "est.", "approx.", "dept.", "univ.",
     "jan.", "feb.", "mar.", "apr.", "jun.", "jul.", "aug.", "sep.", "sept.", "oct.", "nov.", "dec.",
     "u.s.", "u.s.a.", "u.k.", "ph.d.", "m.d.", "b.a.", "m.a."
+  ]);
+
+  const COMMON_SENT_STARTERS = new Set([
+    "the", "a", "an", "this", "that", "these", "those", "it", "he", "she", "we", "they", "you", "i",
+    "in", "on", "at", "by", "for", "with", "from", "to", "if", "when", "while", "after", "before",
+    "however", "therefore", "moreover", "but", "and", "or", "so", "yet", "then", "there", "here"
   ]);
 
   const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
@@ -33,7 +40,8 @@
   const TRAILING_PUNCT_RE = /[)\]}”’"'」』》〉⟩.,?!;:，。？！；：…~·]+$/u;
   const TERMINAL_PUNCT_RE = /[.?!。？！…]/u;
   const CLAUSE_PUNCT_RE = /[,;:，；：—–]/u;
-  const CJK_NO_SPACE_RE = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{10,}$/u;
+  const CJK_CHAR_GLOBAL_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+  const HANGUL_RE = /[\p{Script=Hangul}]/u;
 
   function clampChunkSize(size) {
     const n = Number(size);
@@ -88,8 +96,17 @@
       }
 
       // Guard 1: List item marker at beginning of a sentence (e.g., "1.", "2.", "A.", "가.")
-      if (current.length === 1 && /^(\d+|[A-Za-z]|[가-하])\.$/u.test(strippedClosing)) {
-        continue;
+      if (current.length === 1) {
+        if (/^(\d+|[A-Za-z])\.$/u.test(strippedClosing)) {
+          continue;
+        }
+        // Korean official list markers (가. 나. 다. ...) — never match 1-syllable sentences like "네.", "예.", "응."
+        if (
+          (i === 0 && /^[가나다라마바사아자차카타파하]\.$/u.test(strippedClosing)) ||
+          /^[가나다라마바사자차카타파하]\.$/u.test(strippedClosing)
+        ) {
+          continue;
+        }
       }
 
       // Guard 2: Known English abbreviations or multi-period initials like "U.S.A."
@@ -98,7 +115,18 @@
         continue;
       }
 
-      // Guard 3: Decimal or version number ending with dot? (e.g. "3.14" doesn't end with '.', and "v1." rare)
+      // Guard 3: Single uppercase initial inside personal names (e.g., "John F. Kennedy", "J. R. R. Tolkien")
+      if (/^[A-Z]\.$/.test(strippedClosing)) {
+        const prevTok = current.length >= 2 ? current[current.length - 2].replace(LEADING_PUNCT_RE, "") : "";
+        const nextTok = (rawTokens[i + 1] || "").replace(LEADING_PUNCT_RE, "");
+        const nextCoreLower = nextTok.replace(TRAILING_PUNCT_RE, "").toLowerCase();
+        const prevIsCapitalized = /^[A-Z]/.test(prevTok);
+        const nextIsProperCandidate =
+          /^[A-Z]/.test(nextTok) && !COMMON_SENT_STARTERS.has(nextCoreLower);
+        if (prevIsCapitalized && nextIsProperCandidate) {
+          continue;
+        }
+      }
       sentences.push(current.join(" "));
       current = [];
     }
@@ -127,7 +155,8 @@
   }
 
   /**
-   * Optional sub-segmentation for long unspaced Japanese/Chinese runs (>10 chars without spaces).
+   * Optional sub-segmentation for unspaced Japanese/Chinese runs (>=6 CJK chars without spaces,
+   * even when containing internal CJK commas/punctuation like "、").
    * Korean & space-delimited Latin tokens remain untouched as natural eojeol/words.
    */
   function expandUnspacedCjkTokens(rawTokens) {
@@ -136,17 +165,19 @@
     let segmenter = null;
 
     for (const tok of rawTokens) {
-      const core = tok.replace(LEADING_PUNCT_RE, "").replace(TRAILING_PUNCT_RE, "");
-      if (canSegment && CJK_NO_SPACE_RE.test(core)) {
-        if (!segmenter) {
-          segmenter = new Intl.Segmenter("ja", { granularity: "word" });
-        }
-        const segs = Array.from(segmenter.segment(tok))
-          .map((s) => s.segment.trim())
-          .filter(Boolean);
-        if (segs.length > 1) {
-          out.push(...segs);
-          continue;
+      if (canSegment && !HANGUL_RE.test(tok)) {
+        const cjkMatches = tok.match(CJK_CHAR_GLOBAL_RE);
+        if (cjkMatches && cjkMatches.length >= 6) {
+          if (!segmenter) {
+            segmenter = new Intl.Segmenter("ja", { granularity: "word" });
+          }
+          const segs = Array.from(segmenter.segment(tok))
+            .map((s) => s.segment.trim())
+            .filter(Boolean);
+          if (segs.length > 1) {
+            out.push(...segs);
+            continue;
+          }
         }
       }
       out.push(tok);
@@ -371,6 +402,7 @@
       sentences.push({
         sentenceIndex: realSentIndex,
         text: sentenceWords.map((w) => w.text).join(" "),
+        words: sentenceWords,
         wordCount: sentenceWords.length,
         startWordIndex: sentenceWords[0].globalWordIndex,
         endWordIndex: sentenceWords[sentenceWords.length - 1].globalWordIndex
@@ -436,6 +468,99 @@
   }
 
   /**
+   * Builds a dedicated 1-chunk-per-item document for Weak-Chunk Drills, preserving each weak
+   * chunk's exact single- or multi-word grouping without chopping or adding artificial punctuation.
+   */
+  function buildDrillChunks(chunkTexts, fallbackChunkSize = 1) {
+    const items = Array.isArray(chunkTexts) ? chunkTexts : [];
+    const sentences = [];
+    const allWords = [];
+    const chunks = [];
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const clean = sanitizeInputText(items[idx]);
+      if (!clean) continue;
+      const mergedTokens = mergeOrphanPunctuation(clean.split(/\s+/).filter(Boolean));
+      if (mergedTokens.length === 0) continue;
+
+      const sentIdx = sentences.length;
+      const wordSlice = [];
+
+      for (let wIdx = 0; wIdx < mergedTokens.length; wIdx++) {
+        const tokenText = mergedTokens[wIdx];
+        const affixes = splitWordAffixes(tokenText);
+        const orp = computeOrpParts(tokenText);
+        const cues = generateWordCues(tokenText);
+
+        const wordObj = {
+          text: tokenText,
+          coreText: affixes.coreText,
+          prefixPunct: affixes.prefixPunct,
+          suffixPunct: affixes.suffixPunct,
+          charLength: affixes.coreChars.length,
+          globalWordIndex: allWords.length,
+          sentenceIndex: sentIdx,
+          sentenceWordIndex: wIdx,
+          isSentenceStart: wIdx === 0,
+          isSentenceEnd: wIdx === mergedTokens.length - 1,
+          orpIndex: orp.orpIndex,
+          orpParts: orp,
+          cues
+        };
+
+        allWords.push(wordObj);
+        wordSlice.push(wordObj);
+      }
+
+      const joinedText = wordSlice.map((w) => w.text).join(" ");
+      const coreJoined = wordSlice.map((w) => w.coreText).filter(Boolean).join(" ");
+      const charCount = wordSlice.reduce((sum, w) => sum + w.charLength, 0);
+      const first = wordSlice[0];
+      const last = wordSlice[wordSlice.length - 1];
+
+      sentences.push({
+        sentenceIndex: sentIdx,
+        text: joinedText,
+        words: wordSlice,
+        wordCount: wordSlice.length,
+        startWordIndex: first.globalWordIndex,
+        endWordIndex: last.globalWordIndex
+      });
+
+      chunks.push({
+        chunkIndex: chunks.length,
+        words: wordSlice,
+        wordCount: wordSlice.length,
+        text: joinedText,
+        coreText: coreJoined,
+        cueChosung: wordSlice.map((w) => w.cues.chosung).join("  "),
+        cueFirstChar: wordSlice.map((w) => w.cues.firstChar).join("  "),
+        cueBlind: wordSlice.map((w) => w.cues.blind).join("  "),
+        startWordIndex: first.globalWordIndex,
+        endWordIndex: last.globalWordIndex,
+        sentenceIndex: sentIdx,
+        endSentenceIndex: sentIdx,
+        isSentenceStart: true,
+        isSentenceEnd: true,
+        hasTerminalPunct: TERMINAL_PUNCT_RE.test(last.suffixPunct || last.text),
+        hasClausePunct: CLAUSE_PUNCT_RE.test(joinedText),
+        charCount
+      });
+    }
+
+    return {
+      chunkSize: clampChunkSize(fallbackChunkSize),
+      respectSentenceBoundaries: true,
+      totalSentences: sentences.length,
+      totalWords: allWords.length,
+      totalChunks: chunks.length,
+      sentences,
+      words: allWords,
+      chunks
+    };
+  }
+
+  /**
    * Maps a global word index to the chunk containing that word after changing chunkSize (1 <-> 2 <-> 3).
    */
   function findChunkIndexForWord(chunks, globalWordIndex) {
@@ -460,6 +585,7 @@
     computeOrpParts,
     generateWordCues,
     buildChunks,
+    buildDrillChunks,
     findChunkIndexForWord
   };
 });

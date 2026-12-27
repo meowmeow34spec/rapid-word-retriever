@@ -87,57 +87,172 @@
     ttsEnabled: false
   };
 
+  const KOREAN_JOSA_SUFFIXES = new Set([
+    "은", "는", "이", "가", "을", "를", "에", "에서", "에게", "으로", "로",
+    "과", "와", "도", "만", "의", "부터", "까지", "이나", "나", "이란", "란",
+    "에는", "에도", "에서는", "으로는", "로는"
+  ]);
+
   function normalizeForComparison(str) {
     if (typeof str !== "string") return "";
-    const tokens = str
+    // Split internal separator punctuation (middle dots, slashes, dashes, brackets/quotes)
+    // while keeping decimal points inside numbers (e.g., 0.75) intact.
+    const preSplit = str
       .replace(/[\uFEFF\u200B-\u200D]/g, "")
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
+      .replace(/[·•/\\|—–\-_()[\]{}“”‘’"'「」『』《》〈〉⟨⟩]+/gu, " ")
+      .trim();
 
-    const cores = tokens.map((tok) => {
-      const aff = ChunkEngine.splitWordAffixes(tok);
-      return (aff.coreText || tok).toLowerCase();
-    });
+    const tokens = preSplit.split(/\s+/).filter(Boolean);
+    const cores = tokens
+      .map((tok) => {
+        const aff = ChunkEngine.splitWordAffixes(tok);
+        return (aff.coreText || "").toLowerCase();
+      })
+      .filter(Boolean);
 
     return cores.join(" ").trim();
   }
 
   /**
-   * Builds a character-level diff between expected text and user attempt for Hypercorrection feedback.
+   * Checks whether user typed the bare Korean content stem(s) (>=2 Hangul syllables)
+   * without trailing grammatical postpositions (조사, e.g., "장기기억" for "장기기억으로").
+   */
+  function isKoreanBareStemMatch(expectedCore, attemptCore) {
+    if (!expectedCore || !attemptCore) return false;
+    const expTokens = expectedCore.split(/\s+/).filter(Boolean);
+    const attTokens = attemptCore.split(/\s+/).filter(Boolean);
+    if (expTokens.length === 0 || expTokens.length !== attTokens.length) return false;
+
+    let usedJosaTolerance = false;
+    for (let i = 0; i < expTokens.length; i++) {
+      const eTok = expTokens[i];
+      const aTok = attTokens[i];
+      if (eTok === aTok) continue;
+
+      if (!/^[가-힣]+$/.test(eTok) || !/^[가-힣]+$/.test(aTok)) return false;
+      if (aTok.length < 2 || !eTok.startsWith(aTok)) return false;
+
+      const suffix = eTok.slice(aTok.length);
+      if (!KOREAN_JOSA_SUFFIXES.has(suffix)) return false;
+      usedJosaTolerance = true;
+    }
+
+    return usedJosaTolerance;
+  }
+
+  /**
+   * Builds an LCS-aligned character-level diff between expected text and user attempt
+   * so prefix/suffix omissions or insertions align cleanly for Hypercorrection feedback.
    */
   function buildCharDiff(expectedStr, actualStr) {
     const expChars = Array.from(expectedStr);
     const actChars = Array.from(actualStr);
-    const maxLen = Math.max(expChars.length, actChars.length);
-    const diff = [];
-    let matches = 0;
+    const m = expChars.length;
+    const n = actChars.length;
+    const maxLen = Math.max(m, n);
 
-    for (let i = 0; i < maxLen; i++) {
-      const e = i < expChars.length ? expChars[i] : null;
-      const a = i < actChars.length ? actChars[i] : null;
+    if (maxLen === 0) {
+      return { diff: [], similarity: 1 };
+    }
 
-      if (e !== null && a !== null) {
-        if (e.toLowerCase() === a.toLowerCase()) {
-          matches++;
-          diff.push({ status: "match", char: e, actualChar: a });
-        } else {
-          diff.push({ status: "wrong", char: e, actualChar: a });
+    // Fallback to linear scan only for pathologically huge strings
+    if (m * n > 40000) {
+      const diff = [];
+      let matches = 0;
+      for (let i = 0; i < maxLen; i++) {
+        const e = i < m ? expChars[i] : null;
+        const a = i < n ? actChars[i] : null;
+        if (e !== null && a !== null) {
+          if (e.toLowerCase() === a.toLowerCase()) {
+            matches++;
+            diff.push({ status: "match", char: e, actualChar: a });
+          } else {
+            diff.push({ status: "wrong", char: e, actualChar: a });
+          }
+        } else if (e !== null) {
+          diff.push({ status: "missing", char: e, actualChar: "" });
+        } else if (a !== null) {
+          diff.push({ status: "extra", char: "", actualChar: a });
         }
-      } else if (e !== null && a === null) {
-        diff.push({ status: "missing", char: e, actualChar: "" });
-      } else if (e === null && a !== null) {
-        diff.push({ status: "extra", char: "", actualChar: a });
+      }
+      return { diff, similarity: matches / maxLen };
+    }
+
+    // LCS dynamic programming table (preferring later matches on ties so leading substitutions pair cleanly)
+    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      const eLow = expChars[i].toLowerCase();
+      for (let j = n - 1; j >= 0; j--) {
+        if (eLow === actChars[j].toLowerCase()) {
+          dp[i][j] = dp[i + 1][j + 1] + 1;
+        } else {
+          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        }
       }
     }
 
-    const similarity = maxLen === 0 ? 1 : matches / maxLen;
-    return { diff, similarity };
+    const anchors = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      const charsMatch = expChars[i].toLowerCase() === actChars[j].toLowerCase();
+      if (charsMatch) {
+        // If skipping expChars[i] yields the exact same remaining LCS length while not breaking an immediate
+        // contiguous run, prefer the later match (e.g., "장기기억" vs "기억" -> aligns trailing "기억" contiguously).
+        const nextAlsoContiguous =
+          i + 1 < m &&
+          j + 1 < n &&
+          expChars[i + 1].toLowerCase() === actChars[j + 1].toLowerCase();
+        if (!nextAlsoContiguous && dp[i + 1][j] === dp[i][j]) {
+          i++;
+          continue;
+        }
+        anchors.push([i, j]);
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+    anchors.push([m, n]);
+
+    const diff = [];
+    let matches = 0;
+    let prevE = 0;
+    let prevA = 0;
+
+    for (const [ei, aj] of anchors) {
+      const expGap = expChars.slice(prevE, ei);
+      const actGap = actChars.slice(prevA, aj);
+      const pairCount = Math.min(expGap.length, actGap.length);
+
+      for (let k = 0; k < pairCount; k++) {
+        diff.push({ status: "wrong", char: expGap[k], actualChar: actGap[k] });
+      }
+      for (let k = pairCount; k < expGap.length; k++) {
+        diff.push({ status: "missing", char: expGap[k], actualChar: "" });
+      }
+      for (let k = pairCount; k < actGap.length; k++) {
+        diff.push({ status: "extra", char: "", actualChar: actGap[k] });
+      }
+
+      if (ei < m && aj < n) {
+        matches++;
+        diff.push({ status: "match", char: expChars[ei], actualChar: actChars[aj] });
+      }
+
+      prevE = ei + 1;
+      prevA = aj + 1;
+    }
+
+    return { diff, similarity: matches / maxLen };
   }
 
   /**
    * Evaluates a user's typed active-recall attempt against a target chunk.
-   * Accepts exact matches as well as punctuation-stripped core matches (case-insensitive for Latin).
+   * Accepts exact matches, punctuation/spacing-normalized core matches, and (>=2-syllable) Korean stem matches.
    */
   function evaluateRecallAttempt(chunk, userInput) {
     const expectedSurface = chunk && typeof chunk.text === "string" ? chunk.text.trim() : "";
@@ -147,10 +262,23 @@
     const attemptCore = normalizeForComparison(rawAttempt);
 
     const isExact = rawAttempt === expectedSurface && expectedSurface.length > 0;
+    const isCoreEqual =
+      expectedCore.length > 0 && attemptCore === expectedCore;
+    const expectedCompact = expectedCore.replace(/\s+/g, "");
+    const attemptCompact = attemptCore.replace(/\s+/g, "");
+    const isCompactEqual =
+      !isCoreEqual &&
+      expectedCompact.length >= 2 &&
+      expectedCompact === attemptCompact;
+    const matchedViaStem =
+      !isCoreEqual &&
+      !isCompactEqual &&
+      isKoreanBareStemMatch(expectedCore, attemptCore);
+
     const isCorrect =
       expectedCore.length > 0
-        ? attemptCore === expectedCore
-        : rawAttempt === expectedSurface && expectedSurface.length > 0;
+        ? isCoreEqual || isCompactEqual || matchedViaStem
+        : isExact;
 
     const { diff, similarity } = buildCharDiff(
       isCorrect ? expectedSurface : expectedCore || expectedSurface,
@@ -160,6 +288,7 @@
     return {
       isCorrect,
       isExact,
+      matchedViaStem,
       expectedText: expectedSurface,
       expectedCore,
       userAttempt: rawAttempt,
@@ -435,6 +564,16 @@
     const norm = normalizeForComparison(text);
     if (!norm) return null;
 
+    const pinned = Boolean(rec.pinned);
+    const rawMiss = Number(rec.missCount);
+    const missCount =
+      Number.isFinite(rawMiss) && rawMiss >= 0
+        ? Math.round(rawMiss)
+        : pinned
+          ? 0
+          : 1;
+    if (!pinned && missCount === 0) return null;
+
     const now = Date.now();
     return {
       id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `wc_${now}_${index}`,
@@ -442,9 +581,9 @@
       normalized: norm,
       chunkSize: ChunkEngine.clampChunkSize(rec.chunkSize || 1),
       sourceTitle: typeof rec.sourceTitle === "string" ? rec.sourceTitle.slice(0, 60) : "직접 입력",
-      missCount: Math.max(1, Number(rec.missCount) || 1),
+      missCount,
       hitStreak: Math.max(0, Number(rec.hitStreak) || 0),
-      pinned: Boolean(rec.pinned),
+      pinned,
       createdAt: Number(rec.createdAt) || now,
       updatedAt: Number(rec.updatedAt) || now
     };
@@ -606,8 +745,10 @@
 
       let existing = state.weakChunks.find((w) => w.normalized === norm);
       if (existing) {
-        existing.missCount += options.isPinOnly ? 0 : 1;
-        existing.hitStreak = 0;
+        if (!options.isPinOnly) {
+          existing.missCount += 1;
+          existing.hitStreak = 0;
+        }
         if (options.pinned !== undefined) existing.pinned = Boolean(options.pinned);
         existing.updatedAt = nowMs;
       } else {
@@ -617,7 +758,7 @@
             text: clean,
             chunkSize: options.chunkSize || state.settings.chunkSize,
             sourceTitle: options.sourceTitle || "인출 훈련",
-            missCount: 1,
+            missCount: options.isPinOnly ? 0 : 1,
             hitStreak: 0,
             pinned: Boolean(options.pinned),
             createdAt: nowMs,
@@ -639,7 +780,7 @@
       const existing = state.weakChunks.find((w) => w.normalized === norm);
       if (existing && existing.pinned) {
         existing.pinned = false;
-        if (existing.missCount <= 1 && existing.hitStreak > 0) {
+        if (existing.missCount === 0 || existing.hitStreak >= 3) {
           state.weakChunks = state.weakChunks.filter((w) => w.id !== existing.id);
           persist();
           return { pinned: false, item: null };
@@ -689,7 +830,7 @@
 
     function buildWeakChunkDrillText() {
       if (state.weakChunks.length === 0) return "";
-      return state.weakChunks.map((w) => w.text).join(". ") + ".";
+      return state.weakChunks.map((w) => w.text).join("\n");
     }
 
     function recordSessionMetrics({ wordsRetrieved = 0, recalls = 0, correctRecalls = 0, latencies = [] } = {}) {

@@ -69,9 +69,11 @@
     }
   ];
 
-  function clampMsPerWord(ms) {
+  function clampMsPerWord(ms, fallback = 250) {
+    if (ms === null || ms === undefined) return fallback;
+    if (typeof ms === "string" && ms.trim() === "") return fallback;
     const num = Number(ms);
-    if (!Number.isFinite(num)) return 250;
+    if (!Number.isFinite(num)) return fallback;
     return Math.max(MIN_MS_PER_WORD, Math.min(MAX_MS_PER_WORD, Math.round(num)));
   }
 
@@ -140,6 +142,7 @@
     };
 
     let rawText = "";
+    let isDrillDoc = false;
     let parsedDoc = ChunkEngine.buildChunks("", {
       chunkSize: config.chunkSize,
       respectSentenceBoundaries: config.respectSentenceBoundaries
@@ -223,12 +226,26 @@
     }
 
     function rebuildClozeTargets() {
+      if (isDrillDoc) {
+        clozeTargetSet = new Set(parsedDoc.chunks.map((_, idx) => idx));
+        sessionMetrics.clozeTotal = clozeTargetSet.size;
+        return;
+      }
       const indices = MemorySystem.selectClozeChunkIndices(parsedDoc.chunks, {
         density: config.clozeDensity,
         priorityTexts: config.priorityWeakTexts
       });
       clozeTargetSet = new Set(indices);
       sessionMetrics.clozeTotal = clozeTargetSet.size;
+    }
+
+    function computeIdleSubPhase() {
+      const eff = getEffectiveSubMode();
+      if (eff === "cued") return "cue";
+      if (eff === "cloze" && (inRevengePhase || clozeTargetSet.has(currentIndex))) {
+        return "cloze_hidden";
+      }
+      return "reveal";
     }
 
     function emit(eventType = "state") {
@@ -280,11 +297,18 @@
             )
           : null;
 
+      const isClozeTarget =
+        effMode === "cloze" && (inRevengePhase || clozeTargetSet.has(currentIndex));
+      const isCurrentChunkMasked =
+        status === "cloze_prompt" ||
+        (isClozeTarget && (status === "idle" || status === "paused"));
+
       return {
         eventType,
         mode,
         effectiveMode: effMode,
         effectiveCueStyle: effCueStyle,
+        isDrillDoc,
         status,
         subPhase,
         config: { ...config, wpm: msToWpm(config.msPerWord) },
@@ -298,8 +322,11 @@
         clozeCueText,
         hintLevel,
         inRevengePhase,
+        revengeIndex: revengeCursor,
+        revengeTotal: revengeQueue.length,
         revengeRemaining: inRevengePhase ? Math.max(0, revengeQueue.length - revengeCursor) : revengeQueue.length,
-        isClozeTarget: effMode === "cloze" && (inRevengePhase || clozeTargetSet.has(currentIndex)),
+        isClozeTarget,
+        isCurrentChunkMasked,
         clozeTargetIndices: Array.from(clozeTargetSet),
         lastClozeFeedback,
         auto4Step: mode === "auto4" ? AUTO4_STEPS[auto4StepIndex] : null,
@@ -371,8 +398,8 @@
           }
         } else {
           subPhase = "cue";
-          cueMs = Math.max(25, Math.round(totalMs * config.cueRatio));
-          revealMs = Math.max(25, totalMs - cueMs);
+          cueMs = Math.max(16, Math.round(totalMs * config.cueRatio));
+          revealMs = Math.max(16, totalMs - cueMs);
         }
 
         remainingPhaseMs = 0;
@@ -443,24 +470,7 @@
 
       // Check if in Auto-4 consolidation pipeline and more steps remain
       if (mode === "auto4" && auto4StepIndex + 1 < AUTO4_STEPS.length) {
-        cancelTimer();
-        const token = runToken;
-        auto4StepIndex += 1;
-        currentIndex = 0;
-        inRevengePhase = false;
-        revengeQueue = [];
-        revengeCursor = 0;
-        if (AUTO4_STEPS[auto4StepIndex].subMode === "cloze") {
-          rebuildClozeTargets();
-        }
-        status = "step_transition";
-        subPhase = "reveal";
-        emit("auto4_step_change");
-
-        activeTimerId = setTimerFn(() => {
-          if (token !== runToken) return;
-          scheduleCurrentChunkPlayback(false);
-        }, 850);
+        advanceToNextAuto4Step();
         return;
       }
 
@@ -477,14 +487,36 @@
       emit("completed");
     }
 
+    function advanceToNextAuto4Step() {
+      cancelTimer();
+      const token = runToken;
+      auto4StepIndex += 1;
+      currentIndex = 0;
+      inRevengePhase = false;
+      revengeQueue = [];
+      revengeCursor = 0;
+      if (AUTO4_STEPS[auto4StepIndex].subMode === "cloze") {
+        rebuildClozeTargets();
+      }
+      status = "step_transition";
+      subPhase = "reveal";
+      emit("auto4_step_change");
+
+      activeTimerId = setTimerFn(() => {
+        if (token !== runToken) return;
+        scheduleCurrentChunkPlayback(false);
+      }, 850);
+    }
+
     function setText(newText, resetOptions = {}) {
       cancelTimer();
+      isDrillDoc = false;
       rawText = typeof newText === "string" ? newText : "";
       if (resetOptions.chunkSize !== undefined) {
         config.chunkSize = ChunkEngine.clampChunkSize(resetOptions.chunkSize);
       }
       if (resetOptions.msPerWord !== undefined) {
-        config.msPerWord = clampMsPerWord(resetOptions.msPerWord);
+        config.msPerWord = clampMsPerWord(resetOptions.msPerWord, config.msPerWord);
       }
       if (Array.isArray(resetOptions.priorityWeakTexts)) {
         config.priorityWeakTexts = resetOptions.priorityWeakTexts;
@@ -508,8 +540,40 @@
       rebuildClozeTargets();
 
       status = "idle";
-      subPhase = getEffectiveSubMode() === "cued" ? "cue" : "reveal";
+      subPhase = computeIdleSubPhase();
       return emit("text_loaded");
+    }
+
+    function startWeakDrill(weakChunkTexts, autoStart = true) {
+      cancelTimer();
+      const list = Array.isArray(weakChunkTexts)
+        ? weakChunkTexts.map((t) => ChunkEngine.sanitizeInputText(t)).filter(Boolean)
+        : [];
+      isDrillDoc = true;
+      rawText = list.join("\n");
+      parsedDoc = ChunkEngine.buildDrillChunks(list, config.chunkSize);
+
+      mode = "cloze";
+      auto4StepIndex = 0;
+      currentIndex = 0;
+      inRevengePhase = false;
+      revengeQueue = [];
+      revengeCursor = 0;
+      hintLevel = 0;
+      lastClozeFeedback = null;
+      remainingPhaseMs = 0;
+      remainingRevealAfterCueMs = 0;
+      sessionMetrics = createFreshMetrics();
+      rebuildClozeTargets();
+
+      status = "idle";
+      subPhase = computeIdleSubPhase();
+
+      if (autoStart && parsedDoc.totalChunks > 0) {
+        scheduleCurrentChunkPlayback(false);
+        return getSnapshot("weak_drill_started");
+      }
+      return emit("weak_drill_loaded");
     }
 
     function play() {
@@ -585,15 +649,19 @@
       sessionMetrics = createFreshMetrics();
       rebuildClozeTargets();
       status = "idle";
-      subPhase = getEffectiveSubMode() === "cued" ? "cue" : "reveal";
+      subPhase = computeIdleSubPhase();
       return emit("reset");
     }
 
     function seekToChunk(index) {
       if (parsedDoc.totalChunks === 0) return getSnapshot("empty");
-      const wasPlaying = status === "playing";
+      const wasPlaying = status === "playing" || status === "step_transition";
       cancelTimer();
-      inRevengePhase = false;
+      if (inRevengePhase) {
+        inRevengePhase = false;
+        revengeQueue = [];
+        revengeCursor = 0;
+      }
       lastClozeFeedback = null;
       remainingPhaseMs = 0;
       remainingRevealAfterCueMs = 0;
@@ -610,7 +678,7 @@
       }
 
       status = currentIndex === 0 && sessionMetrics.chunksSeen === 0 ? "idle" : "paused";
-      subPhase = getEffectiveSubMode() === "cued" ? "cue" : "reveal";
+      subPhase = computeIdleSubPhase();
       return emit("seek");
     }
 
@@ -634,17 +702,18 @@
      */
     function setChunkSize(newSize) {
       const clamped = ChunkEngine.clampChunkSize(newSize);
-      if (clamped === config.chunkSize && parsedDoc.chunkSize === clamped) {
+      if (!isDrillDoc && clamped === config.chunkSize && parsedDoc.chunkSize === clamped) {
         return getSnapshot("noop");
       }
 
-      const wasPlaying = status === "playing";
-      const wasClozeActive =
-        status === "cloze_prompt" || status === "cloze_rate" || status === "cloze_feedback";
-      const anchorChunk = parsedDoc.chunks[currentIndex];
+      const wasActivePlayback = status === "playing" || status === "step_transition";
+      const wasInClozePrompt = status === "cloze_prompt";
+      const wasClozeRateOrFeedback = status === "cloze_rate" || status === "cloze_feedback";
+      const anchorChunk = getCurrentChunk() || parsedDoc.chunks[currentIndex];
       const anchorWordIndex = anchorChunk ? anchorChunk.startWordIndex : 0;
 
       cancelTimer();
+      isDrillDoc = false;
       config.chunkSize = clamped;
       parsedDoc = ChunkEngine.buildChunks(rawText, {
         chunkSize: config.chunkSize,
@@ -660,7 +729,15 @@
       lastClozeFeedback = null;
       rebuildClozeTargets();
 
-      if ((wasPlaying || wasClozeActive) && parsedDoc.totalChunks > 0) {
+      // Prevent answer leak if user switches 1/2/3-word chunk size while actively prompted on a Cloze blank
+      if (wasInClozePrompt && getEffectiveSubMode() === "cloze" && parsedDoc.totalChunks > 0) {
+        clozeTargetSet.add(currentIndex);
+        sessionMetrics.clozeTotal = clozeTargetSet.size;
+        enterClozePromptForCurrentChunk();
+        return getSnapshot("chunk_size_changed");
+      }
+
+      if ((wasActivePlayback || wasClozeRateOrFeedback) && parsedDoc.totalChunks > 0) {
         scheduleCurrentChunkPlayback(false);
         return getSnapshot("chunk_size_changed");
       }
@@ -668,16 +745,17 @@
       if (status !== "idle") {
         status = "paused";
       }
-      subPhase = getEffectiveSubMode() === "cued" ? "cue" : "reveal";
+      subPhase = computeIdleSubPhase();
       return emit("chunk_size_changed");
     }
 
     function setSpeedMs(newMsPerWord) {
-      const clamped = clampMsPerWord(newMsPerWord);
+      const clamped = clampMsPerWord(newMsPerWord, config.msPerWord);
       config.msPerWord = clamped;
+      // Always clear residual phase duration so changing speed while paused never reuses stale wait times
+      remainingPhaseMs = 0;
+      remainingRevealAfterCueMs = 0;
       if (status === "playing") {
-        remainingPhaseMs = 0;
-        remainingRevealAfterCueMs = 0;
         scheduleCurrentChunkPlayback(false);
         return getSnapshot("speed_changed");
       }
@@ -690,21 +768,29 @@
 
     function updateConfig(patch = {}) {
       const wasPlaying = status === "playing";
+      const wasStepTransition = status === "step_transition";
+      const wasInClozePrompt = status === "cloze_prompt";
       const needsRechunk =
+        !isDrillDoc &&
         patch.respectSentenceBoundaries !== undefined &&
         Boolean(patch.respectSentenceBoundaries) !== config.respectSentenceBoundaries;
 
+      let timingAffected = false;
+
       if (patch.speedScalingMode !== undefined) {
         config.speedScalingMode = patch.speedScalingMode === "fixed" ? "fixed" : "proportional";
+        timingAffected = true;
       }
       if (patch.cognitivePause !== undefined) {
         config.cognitivePause = Boolean(patch.cognitivePause);
+        timingAffected = true;
       }
       if (patch.cueStyle && ["chosung", "firstChar", "blind"].includes(patch.cueStyle)) {
         config.cueStyle = patch.cueStyle;
       }
       if (patch.cueRatio !== undefined) {
         config.cueRatio = Math.max(0.25, Math.min(0.8, Number(patch.cueRatio) || 0.55));
+        timingAffected = true;
       }
       if (patch.clozeDensity !== undefined) {
         config.clozeDensity = Math.max(0.2, Math.min(1.0, Number(patch.clozeDensity) || 0.4));
@@ -718,11 +804,17 @@
         rebuildClozeTargets();
       }
       if (patch.msPerWord !== undefined) {
-        config.msPerWord = clampMsPerWord(patch.msPerWord);
+        config.msPerWord = clampMsPerWord(patch.msPerWord, config.msPerWord);
+        timingAffected = true;
+      }
+
+      if (timingAffected || needsRechunk) {
+        remainingPhaseMs = 0;
+        remainingRevealAfterCueMs = 0;
       }
 
       if (needsRechunk) {
-        const anchorChunk = parsedDoc.chunks[currentIndex];
+        const anchorChunk = getCurrentChunk() || parsedDoc.chunks[currentIndex];
         const anchorWordIndex = anchorChunk ? anchorChunk.startWordIndex : 0;
         cancelTimer();
         config.respectSentenceBoundaries = Boolean(patch.respectSentenceBoundaries);
@@ -732,12 +824,34 @@
         });
         currentIndex = ChunkEngine.findChunkIndexForWord(parsedDoc.chunks, anchorWordIndex);
         rebuildClozeTargets();
+
+        if (wasInClozePrompt && getEffectiveSubMode() === "cloze" && parsedDoc.totalChunks > 0) {
+          clozeTargetSet.add(currentIndex);
+          sessionMetrics.clozeTotal = clozeTargetSet.size;
+          enterClozePromptForCurrentChunk();
+          return getSnapshot("config_updated");
+        }
+
+        if (wasStepTransition && parsedDoc.totalChunks > 0) {
+          scheduleCurrentChunkPlayback(false);
+          return getSnapshot("config_updated");
+        }
+      }
+
+      if (wasInClozePrompt && getEffectiveSubMode() === "cloze") {
+        clozeTargetSet.add(currentIndex);
+        sessionMetrics.clozeTotal = clozeTargetSet.size;
       }
 
       if (wasPlaying) {
         remainingPhaseMs = 0;
+        remainingRevealAfterCueMs = 0;
         scheduleCurrentChunkPlayback(false);
         return getSnapshot("config_updated");
+      }
+
+      if (status === "idle" || status === "paused") {
+        subPhase = computeIdleSubPhase();
       }
 
       return emit("config_updated");
@@ -746,6 +860,13 @@
     function setMode(newMode, autoStart = false) {
       const valid = ["rsvp", "cued", "cloze", "auto4"].includes(newMode) ? newMode : "rsvp";
       cancelTimer();
+      if (isDrillDoc && valid !== "cloze") {
+        isDrillDoc = false;
+        parsedDoc = ChunkEngine.buildChunks(rawText, {
+          chunkSize: config.chunkSize,
+          respectSentenceBoundaries: config.respectSentenceBoundaries
+        });
+      }
       mode = valid;
       auto4StepIndex = 0;
       currentIndex = 0;
@@ -760,7 +881,7 @@
       rebuildClozeTargets();
 
       status = "idle";
-      subPhase = getEffectiveSubMode() === "cued" ? "cue" : "reveal";
+      subPhase = computeIdleSubPhase();
 
       if (autoStart && parsedDoc.totalChunks > 0) {
         scheduleCurrentChunkPlayback(false);
@@ -819,6 +940,7 @@
         method: "typed",
         isCorrect: evalResult.isCorrect,
         isExact: evalResult.isExact,
+        matchedViaStem: Boolean(evalResult.matchedViaStem),
         grade,
         latencyMs,
         hintLevel,
@@ -909,6 +1031,10 @@
         inRevengePhase = false;
         revengeQueue = [];
         revengeCursor = 0;
+        if (mode === "auto4" && auto4StepIndex + 1 < AUTO4_STEPS.length) {
+          advanceToNextAuto4Step();
+          return getSnapshot("auto4_step_change");
+        }
         cancelTimer();
         status = "completed";
         subPhase = "reveal";
@@ -929,6 +1055,11 @@
         return getSnapshot("revenge_start");
       }
 
+      if (mode === "auto4" && auto4StepIndex + 1 < AUTO4_STEPS.length) {
+        advanceToNextAuto4Step();
+        return getSnapshot("auto4_step_change");
+      }
+
       cancelTimer();
       status = "completed";
       subPhase = "reveal";
@@ -944,6 +1075,7 @@
       subscribe,
       getSnapshot,
       setText,
+      startWeakDrill,
       play,
       pause,
       togglePlayPause,

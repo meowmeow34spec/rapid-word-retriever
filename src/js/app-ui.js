@@ -34,6 +34,8 @@
     let toastTimerId = null;
     let audioCtx = null;
     let lastSpokenChunkKey = "";
+    let sessionSrsRecorded = false;
+    let lastAutoAdvancePerf = 0;
 
     const controller = PlaybackController.createPlaybackController({
       chunkSize: initialSettings.chunkSize,
@@ -330,13 +332,15 @@
       } else if (snapshot.effectiveMode === "cued" && snapshot.subPhase === "reveal") {
         el.arenaPhaseTag.textContent = "✓ 정답 확인 및 기억 강화";
         el.arenaPhaseTag.className = "arena-phase-tag reveal";
-      } else if (snapshot.status === "cloze_prompt") {
+      } else if (snapshot.status === "cloze_prompt" || snapshot.isCurrentChunkMasked) {
         const hintDesc =
-          snapshot.hintLevel === 0
-            ? "빈칸 능동 인출 중 (힌트: H)"
-            : snapshot.hintLevel === 1
-              ? "1차 힌트: 초성·이니셜 단서"
-              : "2차 힌트: 첫 글자 단서";
+          snapshot.status !== "cloze_prompt"
+            ? "빈칸 능동 회상 준비 (인출 시작을 누르세요)"
+            : snapshot.hintLevel === 0
+              ? "빈칸 능동 인출 중 (힌트: H)"
+              : snapshot.hintLevel === 1
+                ? "1차 힌트: 초성·이니셜 단서"
+                : "2차 힌트: 첫 글자 단서";
         el.arenaPhaseTag.textContent = `🎯 ${hintDesc}`;
         el.arenaPhaseTag.className = "arena-phase-tag";
       } else {
@@ -358,7 +362,7 @@
           slot.appendChild(idxBadge);
         }
 
-        if (snapshot.status === "cloze_prompt") {
+        if (snapshot.status === "cloze_prompt" || snapshot.isCurrentChunkMasked) {
           slot.classList.add("cloze-slot");
           const cueSpan = document.createElement("span");
           cueSpan.className = "word-text";
@@ -407,17 +411,12 @@
       const sent = snapshot.sentences[chunk.sentenceIndex];
       if (!sent) return;
 
-      // Render sentence words safely via DOM nodes, masking target words during cloze_prompt
-      const allDocWords = [];
-      for (const c of snapshot.chunks) {
-        for (const w of c.words) {
-          if (w.sentenceIndex === sent.sentenceIndex) {
-            allDocWords.push(w);
-          }
-        }
-      }
+      // Render sentence words in O(sentence length), masking target words whenever masked in Cloze mode
+      const sentWords = Array.isArray(sent.words)
+        ? sent.words
+        : snapshot.chunks.flatMap((c) => c.words.filter((w) => w.sentenceIndex === sent.sentenceIndex));
 
-      allDocWords.forEach((w, idx) => {
+      sentWords.forEach((w, idx) => {
         if (idx > 0) {
           el.sentenceContextBar.appendChild(document.createTextNode(" "));
         }
@@ -426,7 +425,7 @@
 
         if (isCurrentChunkWord) {
           const mark = document.createElement("mark");
-          if (snapshot.status === "cloze_prompt") {
+          if (snapshot.status === "cloze_prompt" || snapshot.isCurrentChunkMasked) {
             mark.textContent =
               snapshot.hintLevel === 0
                 ? "[ ? ]"
@@ -466,22 +465,39 @@
         const wc = snapshot.currentChunk ? snapshot.currentChunk.wordCount : snapshot.config.chunkSize;
         el.clozeWordcountLabel.textContent = `${wc}단어`;
 
-        if (snapshot.eventType === "cloze_prompt" || snapshot.eventType === "seek_cloze" || snapshot.eventType === "revenge_next" || snapshot.eventType === "revenge_start") {
+        if (
+          snapshot.eventType === "cloze_prompt" ||
+          snapshot.eventType === "seek_cloze" ||
+          snapshot.eventType === "revenge_next" ||
+          snapshot.eventType === "revenge_start" ||
+          snapshot.eventType === "weak_drill_started"
+        ) {
           el.clozeAnswerInput.value = "";
           startClozeStopwatch();
+          try {
+            el.clozeAnswerInput.focus({ preventScroll: true });
+          } catch (_) {}
           setTimeout(() => {
-            try {
-              el.clozeAnswerInput.focus({ preventScroll: true });
-            } catch (_) {}
+            if (controller.getSnapshot().status === "cloze_prompt") {
+              try {
+                el.clozeAnswerInput.focus({ preventScroll: true });
+              } catch (_) {}
+            }
           }, 15);
         }
       } else if (snapshot.status === "cloze_rate") {
         stopClozeStopwatch();
+        if (document.activeElement === el.clozeAnswerInput) {
+          el.clozeAnswerInput.blur();
+        }
         el.clozePromptView.classList.add("hidden");
         el.clozeRateView.classList.remove("hidden");
         el.clozeFeedbackView.classList.add("hidden");
       } else if (snapshot.status === "cloze_feedback" && snapshot.lastClozeFeedback) {
         stopClozeStopwatch();
+        if (document.activeElement === el.clozeAnswerInput) {
+          el.clozeAnswerInput.blur();
+        }
         el.clozePromptView.classList.add("hidden");
         el.clozeRateView.classList.add("hidden");
         el.clozeFeedbackView.classList.remove("hidden");
@@ -489,15 +505,28 @@
         const fb = snapshot.lastClozeFeedback;
         const sec = (fb.latencyMs / 1000).toFixed(2);
         el.clozeFeedbackBanner.className = `feedback-banner ${fb.isCorrect ? "ok" : "miss"}`;
-        el.clozeFeedbackBanner.textContent = fb.isCorrect
-          ? `✓ 정확 인출 성공! (반응속도 ${fb.latencyMs}ms · ${sec}초)`
-          : `✕ 하이퍼코렉션 오답 교정 — 세션 마지막에 다시 인출합니다 (${fb.latencyMs}ms)`;
+        if (fb.isCorrect && fb.matchedViaStem) {
+          el.clozeFeedbackBanner.textContent = `✓ 핵심 어근 정확 인출! (원문 어절: "${fb.expectedText}" · ${fb.latencyMs}ms)`;
+        } else if (fb.isCorrect) {
+          el.clozeFeedbackBanner.textContent = `✓ 정확 인출 성공! (반응속도 ${fb.latencyMs}ms · ${sec}초)`;
+        } else {
+          el.clozeFeedbackBanner.textContent = `✕ 하이퍼코렉션 오답 교정 — 세션 마지막에 다시 인출합니다 (${fb.latencyMs}ms)`;
+        }
+
+        const isAutoAdvancing = fb.isCorrect && fb.method === "typed";
+        el.btnClozeContinue.classList.toggle("hidden", isAutoAdvancing);
 
         el.clozeDiffBox.replaceChildren();
         if (!fb.isCorrect && Array.isArray(fb.diff) && fb.diff.length > 0) {
-          const label = document.createElement("span");
-          label.textContent = "정답 비교: ";
-          el.clozeDiffBox.appendChild(label);
+          if (fb.userAttempt) {
+            const attemptSpan = document.createElement("span");
+            attemptSpan.textContent = `내 입력: "${fb.userAttempt}" → 정답 비교: `;
+            el.clozeDiffBox.appendChild(attemptSpan);
+          } else {
+            const label = document.createElement("span");
+            label.textContent = "정답 비교: ";
+            el.clozeDiffBox.appendChild(label);
+          }
 
           fb.diff.forEach((d) => {
             if (d.status === "extra") return;
@@ -534,18 +563,71 @@
               ? "🎯 3단계: 빈칸 능동 회상 검증"
               : "🚀 4단계 자동 안착 루프 실행";
         el.btnCompleteNextmode.textContent = nextModeLabel;
+        el.btnCompleteSaveSrs.textContent = sessionSrsRecorded
+          ? "✓ 보관함 기록됨"
+          : "💾 장기기억 보관함에 기록";
+      }
+    }
+
+    let renderedPreviewButtons = [];
+    let activePreviewChipIndex = -1;
+
+    function computeDocPreviewSignature(snapshot) {
+      let hash = 2166136261;
+      for (let i = 0; i < snapshot.chunks.length; i++) {
+        const t = snapshot.chunks[i].text;
+        for (let j = 0; j < t.length; j++) {
+          hash ^= t.charCodeAt(j);
+          hash = Math.imul(hash, 16777619);
+        }
+        hash ^= 124;
+      }
+      return [
+        snapshot.totalChunks,
+        snapshot.totalWords,
+        snapshot.config.chunkSize,
+        snapshot.config.msPerWord,
+        snapshot.config.speedScalingMode,
+        snapshot.config.cognitivePause ? 1 : 0,
+        snapshot.config.respectSentenceBoundaries ? 1 : 0,
+        snapshot.isDrillDoc ? 1 : 0,
+        hash >>> 0
+      ].join(":");
+    }
+
+    function updatePreviewActiveChip(currentIndex) {
+      if (activePreviewChipIndex === currentIndex) return;
+      if (
+        activePreviewChipIndex >= 0 &&
+        activePreviewChipIndex < renderedPreviewButtons.length &&
+        renderedPreviewButtons[activePreviewChipIndex]
+      ) {
+        renderedPreviewButtons[activePreviewChipIndex].classList.remove("current");
+      }
+      activePreviewChipIndex = currentIndex;
+      if (
+        currentIndex >= 0 &&
+        currentIndex < renderedPreviewButtons.length &&
+        renderedPreviewButtons[currentIndex]
+      ) {
+        renderedPreviewButtons[currentIndex].classList.add("current");
       }
     }
 
     function renderChunkPreviewChips(snapshot) {
       const box = el.chunkPreviewChips;
       box.replaceChildren();
+      renderedPreviewButtons = [];
+      activePreviewChipIndex = -1;
 
       const totalEstMs = snapshot.chunks.reduce(
         (acc, c) => acc + PlaybackController.computeChunkDurationMs(c, snapshot.config),
         0
       );
-      el.previewEstTime.textContent = `예상 소요 ${(totalEstMs / 1000).toFixed(1)}초 (${snapshot.config.chunkSize}단어 × ${snapshot.totalChunks}묶음)`;
+      const unitLabel = snapshot.isDrillDoc
+        ? `취약 청크 ${snapshot.totalChunks}개`
+        : `${snapshot.config.chunkSize}단어 × ${snapshot.totalChunks}묶음`;
+      el.previewEstTime.textContent = `예상 소요 ${(totalEstMs / 1000).toFixed(1)}초 (${unitLabel})`;
       el.editorLiveStats.textContent = `${snapshot.totalSentences}문장 · ${snapshot.totalWords}단어 · ${snapshot.totalChunks}묶음`;
 
       const maxPreview = 120;
@@ -556,11 +638,13 @@
         btn.className = "preview-chunk-chip";
         if (c.chunkIndex === snapshot.currentIndex) {
           btn.classList.add("current");
+          activePreviewChipIndex = c.chunkIndex;
         }
         btn.textContent = `${c.chunkIndex + 1}. ${c.words.map((w) => w.text).join(" | ")}`;
         btn.addEventListener("click", () => {
           controller.seekToChunk(c.chunkIndex);
         });
+        renderedPreviewButtons.push(btn);
         box.appendChild(btn);
       });
 
@@ -859,10 +943,14 @@
           ? snapshot.currentChunk.sentenceIndex + 1
           : 0;
       el.stageSentenceCounter.textContent = `문장 ${sentNum} / ${snapshot.totalSentences}`;
-      el.stageChunkCounter.textContent =
-        snapshot.totalChunks > 0
-          ? `묶음 ${snapshot.currentIndex + 1} / ${snapshot.totalChunks}`
-          : "묶음 0 / 0";
+      if (snapshot.inRevengePhase && snapshot.revengeTotal > 0) {
+        el.stageChunkCounter.textContent = `리벤지 ${snapshot.revengeIndex + 1} / ${snapshot.revengeTotal}`;
+      } else {
+        el.stageChunkCounter.textContent =
+          snapshot.totalChunks > 0
+            ? `묶음 ${snapshot.currentIndex + 1} / ${snapshot.totalChunks}`
+            : "묶음 0 / 0";
+      }
 
       if (snapshot.metrics.avgLatencyMs !== null) {
         el.stageLatencyBadge.textContent = `평균 인출속도: ${snapshot.metrics.avgLatencyMs}ms`;
@@ -898,33 +986,28 @@
         latencies: m.latenciesMs
       });
 
-      // Register any missed chunks into weak-chunk bank
-      const sourceTitle = el.passageTitleInput.value.trim() || "인출 세션";
-      for (const missedText of m.missedChunkTexts) {
-        store.registerWeakChunk(missedText, {
-          chunkSize: snapshot.config.chunkSize,
-          sourceTitle
-        });
-      }
+      // Update SRS progress at most once per completed session if linked to a saved passage matching current text
+      if (!snapshot.isDrillDoc && !sessionSrsRecorded) {
+        const currentTextClean = ChunkEngine.sanitizeInputText(el.sentenceInput.value);
+        const matchedPassage =
+          store.getState().passages.find((p) => p.id === activePassageId && p.text === currentTextClean) ||
+          store.getState().passages.find((p) => p.text === currentTextClean);
 
-      // Update SRS progress if linked to a saved passage (or matching text in vault)
-      const currentTextClean = ChunkEngine.sanitizeInputText(el.sentenceInput.value);
-      const matchedPassage =
-        store.getState().passages.find((p) => p.id === activePassageId) ||
-        store.getState().passages.find((p) => p.text === currentTextClean);
+        if (matchedPassage && (snapshot.mode === "cloze" || snapshot.mode === "auto4" || m.clozeAttempted > 0)) {
+          const acc = m.accuracyPercent !== null ? m.accuracyPercent : 100;
+          let grade = 3;
+          if (acc < 60) grade = 1;
+          else if (acc < 85) grade = 2;
+          else if (m.avgLatencyMs !== null && m.avgLatencyMs <= 1400 && acc === 100) grade = 4;
 
-      if (matchedPassage && (snapshot.mode === "cloze" || snapshot.mode === "auto4" || m.clozeAttempted > 0)) {
-        const acc = m.accuracyPercent !== null ? m.accuracyPercent : 100;
-        let grade = 3;
-        if (acc < 60) grade = 1;
-        else if (acc < 85) grade = 2;
-        else if (m.avgLatencyMs !== null && m.avgLatencyMs <= 1400 && acc === 100) grade = 4;
-
-        store.recordPassageReview(matchedPassage.id, {
-          grade,
-          accuracy: acc,
-          latencyMs: m.avgLatencyMs
-        });
+          store.recordPassageReview(matchedPassage.id, {
+            grade,
+            accuracy: acc,
+            latencyMs: m.avgLatencyMs
+          });
+          sessionSrsRecorded = true;
+          el.btnCompleteSaveSrs.textContent = "✓ 보관함 기록됨";
+        }
       }
 
       controller.updateConfig({ priorityWeakTexts: getPriorityWeakTexts() });
@@ -932,8 +1015,23 @@
     }
 
     /* ---------------- Master Controller Subscription ---------------- */
-    let lastPreviewKey = "";
+    let lastDocPreviewSig = "";
     controller.subscribe((snapshot) => {
+      if (
+        snapshot.eventType === "text_loaded" ||
+        snapshot.eventType === "weak_drill_loaded" ||
+        snapshot.eventType === "weak_drill_started" ||
+        snapshot.eventType === "reset" ||
+        snapshot.eventType === "mode_changed" ||
+        snapshot.eventType === "mode_started" ||
+        snapshot.eventType === "restart"
+      ) {
+        sessionSrsRecorded = false;
+        lastSpokenChunkKey = "";
+      } else if (snapshot.eventType === "completed" || snapshot.currentIndex === 0) {
+        lastSpokenChunkKey = "";
+      }
+
       syncMenusAndStatusUI(snapshot);
       syncSpeedControlsUI(snapshot);
       syncPinButtonState(snapshot);
@@ -941,13 +1039,13 @@
       renderSentenceContext(snapshot);
       renderClozeAndCompletionPanels(snapshot);
 
-      // Re-render preview chips when chunk structure or index changes
-      const previewKey = `${snapshot.totalChunks}:${snapshot.config.chunkSize}:${snapshot.config.msPerWord}:${snapshot.config.speedScalingMode}:${snapshot.currentIndex}:${
-        snapshot.chunks[0] ? snapshot.chunks[0].text : ""
-      }`;
-      if (previewKey !== lastPreviewKey) {
-        lastPreviewKey = previewKey;
+      // Rebuild preview chips only when chunk structure/text/timing changes; O(1) active toggle on ticks
+      const docSig = computeDocPreviewSignature(snapshot);
+      if (docSig !== lastDocPreviewSig) {
+        lastDocPreviewSig = docSig;
         renderChunkPreviewChips(snapshot);
+      } else {
+        updatePreviewActiveChip(snapshot.currentIndex);
       }
 
       // Audio & TTS cues
@@ -958,9 +1056,20 @@
         if (snapshot.lastClozeFeedback.isCorrect) {
           playTone("hit");
           store.recordWeakChunkSuccess(snapshot.lastClozeFeedback.expectedText);
+          controller.updateConfig({ priorityWeakTexts: getPriorityWeakTexts() });
           renderVaultUI();
         } else {
           playTone("miss");
+          const sourceTitle = el.passageTitleInput.value.trim() || "인출 세션";
+          store.registerWeakChunk(snapshot.lastClozeFeedback.expectedText, {
+            chunkSize: snapshot.currentChunk
+              ? snapshot.currentChunk.wordCount
+              : snapshot.config.chunkSize,
+            sourceTitle
+          });
+          controller.updateConfig({ priorityWeakTexts: getPriorityWeakTexts() });
+          renderVaultUI();
+          syncPinButtonState(snapshot);
         }
       } else if (snapshot.eventType === "completed") {
         playTone("hit");
@@ -970,16 +1079,21 @@
 
     /* ---------------- Sync Editor Text Helper ---------------- */
     let loadedNormalizedText = "";
-    function applyEditorTextToController(forceReset = false) {
+    function applyEditorTextToController(forceReset = false, isLiveTyping = false) {
       const raw = el.sentenceInput.value;
       const clean = ChunkEngine.sanitizeInputText(raw);
       const testCheck = ChunkEngine.buildChunks(clean, { chunkSize: 1 });
 
       if (!clean || testCheck.totalWords === 0) {
-        el.inputValidationMsg.textContent =
-          "인출할 단어가 없습니다. 한글이나 영어 등 단어가 포함된 문장을 입력해 주세요.";
-        el.inputValidationMsg.classList.remove("hidden");
-        if (forceReset) {
+        if (!clean && isLiveTyping) {
+          el.inputValidationMsg.classList.add("hidden");
+        } else {
+          el.inputValidationMsg.textContent =
+            "인출할 단어가 없습니다. 한글이나 영어 등 단어가 포함된 문장을 입력해 주세요.";
+          el.inputValidationMsg.classList.remove("hidden");
+        }
+        if (forceReset || isLiveTyping || loadedNormalizedText !== "") {
+          activePassageId = null;
           loadedNormalizedText = "";
           controller.setText("");
         }
@@ -987,7 +1101,9 @@
       }
 
       el.inputValidationMsg.classList.add("hidden");
-      if (forceReset || clean !== loadedNormalizedText) {
+      if (forceReset || clean !== loadedNormalizedText || controller.getSnapshot().isDrillDoc) {
+        const matchingSaved = store.getState().passages.find((p) => p.text === clean);
+        activePassageId = matchingSaved ? matchingSaved.id : null;
         loadedNormalizedText = clean;
         controller.setText(clean, {
           priorityWeakTexts: getPriorityWeakTexts()
@@ -1101,7 +1217,13 @@
       );
     });
 
-    // Cloze Active Recall Actions
+    // Cloze Active Recall Actions (guard Korean/CJK IME Enter composition commit)
+    el.clozeAnswerInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.isComposing || e.keyCode === 229)) {
+        e.preventDefault();
+      }
+    });
+
     el.clozeForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const val = el.clozeAnswerInput.value;
@@ -1119,6 +1241,7 @@
             liveSnap.status === "cloze_feedback" &&
             liveSnap.lastClozeFeedback === expectedFeedback
           ) {
+            lastAutoAdvancePerf = performance.now();
             controller.confirmClozeContinue();
           }
         }, 550);
@@ -1162,7 +1285,8 @@
 
     // Custom Speed Controls (Slider + Direct ms + Direct WPM + Presets + Scaling)
     function applyCustomMs(msVal) {
-      const clamped = PlaybackController.clampMsPerWord(msVal);
+      const currentMs = controller.getSnapshot().config.msPerWord;
+      const clamped = PlaybackController.clampMsPerWord(msVal, currentMs);
       store.updateSettings({ msPerWord: clamped });
       controller.setSpeedMs(clamped);
     }
@@ -1178,7 +1302,9 @@
     });
 
     el.speedMsInput.addEventListener("input", () => {
-      const raw = Number(el.speedMsInput.value);
+      const rawStr = el.speedMsInput.value.trim();
+      if (!rawStr) return;
+      const raw = Number(rawStr);
       if (Number.isFinite(raw) && raw >= 40 && raw <= 5000) {
         store.updateSettings({ msPerWord: Math.round(raw) });
         controller.setSpeedMs(Math.round(raw));
@@ -1186,7 +1312,8 @@
     });
 
     el.speedMsInput.addEventListener("change", () => {
-      const clamped = PlaybackController.clampMsPerWord(el.speedMsInput.value);
+      const currentMs = controller.getSnapshot().config.msPerWord;
+      const clamped = PlaybackController.clampMsPerWord(el.speedMsInput.value, currentMs);
       el.speedMsInput.value = String(clamped);
       applyCustomMs(clamped);
     });
@@ -1200,7 +1327,9 @@
     });
 
     el.speedWpmInput.addEventListener("input", () => {
-      const raw = Number(el.speedWpmInput.value);
+      const rawStr = el.speedWpmInput.value.trim();
+      if (!rawStr) return;
+      const raw = Number(rawStr);
       if (Number.isFinite(raw) && raw >= 12 && raw <= 1500) {
         const ms = PlaybackController.wpmToMs(raw);
         store.updateSettings({ msPerWord: ms });
@@ -1209,7 +1338,12 @@
     });
 
     el.speedWpmInput.addEventListener("change", () => {
-      const raw = Number(el.speedWpmInput.value);
+      const rawStr = el.speedWpmInput.value.trim();
+      if (!rawStr) {
+        el.speedWpmInput.value = String(controller.getSnapshot().config.wpm);
+        return;
+      }
+      const raw = Number(rawStr);
       const ms = PlaybackController.wpmToMs(raw);
       applyCustomMs(ms);
       el.speedWpmInput.value = String(PlaybackController.msToWpm(ms));
@@ -1260,8 +1394,9 @@
     el.sentenceInput.addEventListener("input", () => {
       if (inputDebounce) clearTimeout(inputDebounce);
       inputDebounce = setTimeout(() => {
-        if (controller.getSnapshot().status !== "playing") {
-          applyEditorTextToController(false);
+        const st = controller.getSnapshot().status;
+        if (st !== "playing" && st !== "step_transition") {
+          applyEditorTextToController(false, true);
         }
       }, 140);
     });
@@ -1276,6 +1411,7 @@
       activePassageId = null;
       el.passageTitleInput.value = "";
       el.sentenceInput.value = "";
+      el.inputValidationMsg.classList.add("hidden");
       loadedNormalizedText = "";
       controller.setText("");
       el.sentenceInput.focus();
@@ -1297,13 +1433,21 @@
       });
       if (!saved) return;
       activePassageId = saved.id;
-      if (recordCompletedReview) {
+      if (recordCompletedReview && snap.status === "completed" && !sessionSrsRecorded) {
         const acc = snap.metrics.accuracyPercent !== null ? snap.metrics.accuracyPercent : 100;
+        let grade = 3;
+        if (acc < 60) grade = 1;
+        else if (acc < 85) grade = 2;
+        else if (snap.metrics.avgLatencyMs !== null && snap.metrics.avgLatencyMs <= 1400 && acc === 100) {
+          grade = 4;
+        }
         store.recordPassageReview(saved.id, {
-          grade: acc >= 85 ? 3 : 2,
+          grade,
           accuracy: acc,
           latencyMs: snap.metrics.avgLatencyMs
         });
+        sessionSrsRecorded = true;
+        el.btnCompleteSaveSrs.textContent = "✓ 보관함 기록됨";
       }
       renderVaultUI();
       showToast(`💾 "${saved.title}" 장기기억 SRS 보관함에 저장 완료!`);
@@ -1331,18 +1475,19 @@
     });
 
     el.btnDrillWeak.addEventListener("click", () => {
+      const weakTexts = store.getState().weakChunks.map((w) => w.text);
       const drillText = store.buildWeakChunkDrillText();
-      if (!drillText) {
+      if (weakTexts.length === 0 || !drillText) {
         showToast("아직 수집된 취약 청크가 없습니다. 인출 중 [☆ 취약 핀 (P)]으로 표시해 보세요!");
         return;
       }
       activePassageId = null;
       el.passageTitleInput.value = "⚡ 취약 청크 집중 타격 훈련";
       el.sentenceInput.value = drillText;
+      el.inputValidationMsg.classList.add("hidden");
       loadedNormalizedText = ChunkEngine.sanitizeInputText(drillText);
-      controller.setText(drillText, { priorityWeakTexts: getPriorityWeakTexts() });
-      controller.updateConfig({ clozeDensity: 1.0 });
-      controller.setMode("cloze", true);
+      controller.updateConfig({ priorityWeakTexts: getPriorityWeakTexts() });
+      controller.startWeakDrill(weakTexts, true);
       showToast("⚡ 취약 청크 전수 능동 회상 모드를 시작합니다!");
     });
 
@@ -1404,27 +1549,45 @@
       syncHeaderTogglesUI();
     });
 
+    function closeShortcutsModal() {
+      el.shortcutsModal.classList.add("hidden");
+      try {
+        el.btnShortcutsOpen.focus({ preventScroll: true });
+      } catch (_) {}
+    }
+
     el.btnShortcutsOpen.addEventListener("click", () => {
       el.shortcutsModal.classList.remove("hidden");
+      try {
+        el.btnShortcutsClose.focus({ preventScroll: true });
+      } catch (_) {}
     });
 
     el.btnShortcutsClose.addEventListener("click", () => {
-      el.shortcutsModal.classList.add("hidden");
+      closeShortcutsModal();
     });
 
     el.shortcutsModal.addEventListener("click", (e) => {
       if (e.target === el.shortcutsModal) {
-        el.shortcutsModal.classList.add("hidden");
+        closeShortcutsModal();
       }
     });
 
     // Global Keyboard Shortcuts
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        if (!el.shortcutsModal.classList.contains("hidden")) {
-          el.shortcutsModal.classList.add("hidden");
-          return;
+      // Never intercept active Korean/CJK IME composition keystrokes
+      if (e.isComposing || e.keyCode === 229) return;
+
+      const isModalOpen = !el.shortcutsModal.classList.contains("hidden");
+      if (isModalOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeShortcutsModal();
         }
+        return;
+      }
+
+      if (e.key === "Escape") {
         if (document.activeElement && typeof document.activeElement.blur === "function") {
           document.activeElement.blur();
         }
@@ -1432,14 +1595,30 @@
       }
 
       // Alt+1 / Alt+2 / Alt+3 works globally to switch 1/2/3-word output mode
-      if (e.altKey && ["1", "2", "3"].includes(e.key)) {
-        e.preventDefault();
-        const size = Number(e.key);
-        store.updateSettings({ chunkSize: size });
-        controller.setChunkSize(size);
-        showToast(`${size}단어 따로 인출 모드로 전환했습니다.`);
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const digitMatch =
+          e.code === "Digit1" || e.key === "1"
+            ? 1
+            : e.code === "Digit2" || e.key === "2"
+              ? 2
+              : e.code === "Digit3" || e.key === "3"
+                ? 3
+                : 0;
+        if (digitMatch > 0) {
+          e.preventDefault();
+          store.updateSettings({ chunkSize: digitMatch });
+          const st = controller.getSnapshot().status;
+          if (st !== "playing" && st !== "step_transition") {
+            applyEditorTextToController(false);
+          }
+          controller.setChunkSize(digitMatch);
+          showToast(`${digitMatch}단어 따로 인출 모드로 전환했습니다.`);
+        }
         return;
       }
+
+      // Never hijack browser/OS shortcuts like Ctrl+R, Ctrl+P, Cmd+R, Ctrl+1..4
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : "";
       const isEditable =
@@ -1452,11 +1631,14 @@
       if (e.code === "Space") {
         e.preventDefault();
         if (snap.status === "cloze_prompt") {
+          if (performance.now() - lastAutoAdvancePerf < 280) return;
           controller.revealMentalRecall();
         } else if (snap.status === "cloze_feedback") {
           controller.confirmClozeContinue();
         } else {
-          if (snap.status !== "playing") applyEditorTextToController(false);
+          if (snap.status !== "playing" && snap.status !== "step_transition") {
+            if (!applyEditorTextToController(false)) return;
+          }
           controller.togglePlayPause();
         }
       } else if (e.key === "Enter" && snap.status === "cloze_feedback") {
@@ -1468,30 +1650,32 @@
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         controller.stepPrev();
-      } else if (e.key === "[") {
+      } else if (e.key === "[" || e.code === "BracketLeft") {
         e.preventDefault();
         applyCustomMs(snap.config.msPerWord + 15);
-      } else if (e.key === "]") {
+      } else if (e.key === "]" || e.code === "BracketRight") {
         e.preventDefault();
         applyCustomMs(snap.config.msPerWord - 15);
-      } else if (e.key === "p" || e.key === "P") {
+      } else if (e.key === "p" || e.key === "P" || e.code === "KeyP") {
         e.preventDefault();
         el.btnPinChunk.click();
-      } else if ((e.key === "h" || e.key === "H") && snap.status === "cloze_prompt") {
+      } else if ((e.key === "h" || e.key === "H" || e.code === "KeyH") && snap.status === "cloze_prompt") {
         e.preventDefault();
         controller.requestClozeHint();
       } else if (["1", "2", "3", "4"].includes(e.key) && snap.status === "cloze_rate") {
         e.preventDefault();
         controller.rateMentalRecall(Number(e.key));
-      } else if (e.key === "r" || e.key === "R") {
+      } else if (e.key === "r" || e.key === "R" || e.code === "KeyR") {
         e.preventDefault();
+        if (!applyEditorTextToController(false)) return;
         controller.restart();
       }
     });
 
     // Auto-pause when browser tab becomes hidden
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden && controller.getSnapshot().status === "playing") {
+      const st = controller.getSnapshot().status;
+      if (document.hidden && (st === "playing" || st === "step_transition")) {
         controller.pause();
       }
     });
