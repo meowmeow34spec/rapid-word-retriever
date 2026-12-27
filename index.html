@@ -1,40 +1,86 @@
 <!DOCTYPE html>
-<html lang="ko" data-theme="dark">
+<html lang="ko" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="기억 인출 속도를 극대화하고 장기기억으로 빠르게 안착시키는 1·2·3단어 청크 인출기 및 능동 회상 트레이너" />
   <title>⚡ 빠른 단어 인출기 (NeuroRetriever) — 1·2·3단어 고속 인출 &amp; 장기기억 안착기</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f172a'/%3E%3Cpath d='M36 8L14 36h16l-2 20 22-28H34l2-20z' fill='%2338bdf8'/%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3CradialGradient id='g' cx='34%25' cy='24%25' r='76%25'%3E%3Cstop offset='0%25' stop-color='%23a5f3fc'/%3E%3Cstop offset='48%25' stop-color='%230284c7'/%3E%3Cstop offset='100%25' stop-color='%230369a1'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='18' fill='url(%23g)'/%3E%3Cellipse cx='32' cy='15' rx='21' ry='9' fill='%23ffffff' fill-opacity='0.42'/%3E%3Cpath d='M36 10L16 36h15l-2 18 20-26H34l2-18z' fill='%23ffffff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="src/css/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Ambient Frutiger Aero Sky-Aqua Horizon (Pure CSS + Inline SVG, Zero Cognitive Interference) -->
+  <div class="aero-atmosphere" aria-hidden="true">
+    <div class="aero-orb aero-orb-sky"></div>
+    <div class="aero-orb aero-orb-mint"></div>
+    <div class="aero-orb aero-orb-aqua"></div>
+    <div class="aero-bubble aero-bubble-lg"></div>
+    <div class="aero-bubble aero-bubble-sm"></div>
+    <svg class="aero-aurora-svg" viewBox="0 0 1440 520" preserveAspectRatio="none" focusable="false">
+      <defs>
+        <linearGradient id="aeroSilkA" x1="0%" y1="0%" x2="100%" y2="90%">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.62" />
+          <stop offset="52%" stop-color="#7dd3fc" stop-opacity="0.28" />
+          <stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.30" />
+        </linearGradient>
+        <linearGradient id="aeroSilkB" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22" />
+          <stop offset="55%" stop-color="#a7f3d0" stop-opacity="0.18" />
+          <stop offset="100%" stop-color="#ffffff" stop-opacity="0.46" />
+        </linearGradient>
+      </defs>
+      <path d="M-80,185 C260,50 620,300 1030,138 C1245,52 1390,104 1520,82 L1520,0 L-80,0 Z" fill="url(#aeroSilkA)" />
+      <path d="M-80,330 C330,195 750,425 1150,248 C1315,175 1425,212 1520,192 L1520,0 L-80,0 Z" fill="url(#aeroSilkB)" />
+    </svg>
+  </div>
+
+  <div class="app-shell" data-retrieval-active="false" data-zen-focus="false">
     <!-- Top Header -->
     <header class="app-header">
       <div class="brand-group">
-        <div class="brand-logo" aria-hidden="true">⚡</div>
+        <div class="brand-logo" aria-hidden="true">
+          <svg class="brand-orb-svg" viewBox="0 0 48 48" focusable="false">
+            <defs>
+              <radialGradient id="brandOrbFill" cx="32%" cy="24%" r="76%">
+                <stop offset="0%" stop-color="#bae6fd" />
+                <stop offset="45%" stop-color="#0ea5e9" />
+                <stop offset="82%" stop-color="#0369a1" />
+                <stop offset="100%" stop-color="#0d9488" />
+              </radialGradient>
+              <linearGradient id="brandOrbGloss" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.82" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0.02" />
+              </linearGradient>
+            </defs>
+            <circle cx="24" cy="24" r="22" fill="url(#brandOrbFill)" />
+            <ellipse cx="24" cy="13.5" rx="14.5" ry="7.2" fill="url(#brandOrbGloss)" />
+            <path d="M26.8 9.5L13.5 26.2h9.6l-1.5 12.3 13.3-16.7h-9.6l1.5-12.3z" fill="#ffffff" />
+          </svg>
+        </div>
         <div>
-          <h1 class="brand-title">빠른 단어 인출기 <span class="brand-sub">NeuroRetriever</span></h1>
-          <p class="brand-tagline">1 · 2 · 3단어 분리 인출 · ms 단위 커스텀 속도 · 4단계 장기기억 고속 안착 엔진</p>
+          <h1 class="brand-title">빠른 단어 인출기 <span class="brand-sub">NeuroRetriever Aero</span></h1>
+          <p class="brand-tagline">1 · 2 · 3단어 분리 인출 · ms 커스텀 속도 · 저인지부하 장기기억 안착</p>
         </div>
       </div>
 
       <div class="header-actions">
         <button type="button" id="btn-quick-auto4" class="btn btn-accent" title="현재 문장으로 4단계 장기기억 자동 안착 루프 즉시 시작">
-          🚀 4단계 장기기억 자동 안착
+          ✦ 4단계 자동 안착
+        </button>
+        <button type="button" id="btn-focus-toggle" class="btn btn-ghost icon-pill" aria-pressed="false" title="주변 패널을 접고 인출 스테이지에 몰입하는 저인지부하 집중 시야 (단축키 F)">
+          ◎ 집중 시야
         </button>
         <button type="button" id="btn-sound-toggle" class="btn btn-ghost icon-pill" aria-pressed="false" title="미세 인출 효과음 켜기/끄기">
-          🔇 효과음 OFF
+          ♪ 효과음 OFF
         </button>
         <button type="button" id="btn-tts-toggle" class="btn btn-ghost icon-pill" aria-pressed="false" title="청각 이중부호화(TTS) 켜기/끄기">
-          🗣️ 음성 OFF
+          ◈ 음성 OFF
         </button>
-        <button type="button" id="btn-theme-toggle" class="btn btn-ghost icon-pill" title="다크/라이트 테마 전환">
-          ☀️ 라이트 모드
+        <button type="button" id="btn-theme-toggle" class="btn btn-ghost icon-pill" title="에어로 라이트/다크 테마 전환">
+          ☾ 다크 모드
         </button>
         <button type="button" id="btn-shortcuts-open" class="btn btn-ghost icon-pill" aria-haspopup="dialog" title="단축키 및 인지과학 원리 안내">
-          ⌨️ 단축키
+          ⌘ 단축키
         </button>
       </div>
     </header>
@@ -92,19 +138,19 @@
         </div>
         <div class="mode-tabs" role="tablist" aria-label="장기기억 훈련 모드 선택">
           <button type="button" class="mode-tab active" data-mode="rsvp" role="tab" aria-selected="true" id="mode-tab-rsvp">
-            <span class="mode-tab-title">⚡ 고속 각인</span>
+            <span class="mode-tab-title">▸ 고속 각인</span>
             <span class="mode-tab-sub">RSVP 프라이밍</span>
           </button>
           <button type="button" class="mode-tab" data-mode="cued" role="tab" aria-selected="false" id="mode-tab-cued">
-            <span class="mode-tab-title">🧩 초성·단서 인출</span>
+            <span class="mode-tab-title">◈ 초성·단서 인출</span>
             <span class="mode-tab-sub">단서 선행 회상</span>
           </button>
           <button type="button" class="mode-tab" data-mode="cloze" role="tab" aria-selected="false" id="mode-tab-cloze">
-            <span class="mode-tab-title">🎯 빈칸 능동 회상</span>
+            <span class="mode-tab-title">◎ 빈칸 능동 회상</span>
             <span class="mode-tab-sub">반응속도·오답교정</span>
           </button>
           <button type="button" class="mode-tab" data-mode="auto4" role="tab" aria-selected="false" id="mode-tab-auto4">
-            <span class="mode-tab-title">🚀 4단계 자동 안착</span>
+            <span class="mode-tab-title">✦ 4단계 자동 안착</span>
             <span class="mode-tab-sub">각인→단서→예측→검증</span>
           </button>
         </div>
@@ -132,7 +178,7 @@
           <button type="button" class="chip-btn" data-cloze-density="0.65">심화 65%</button>
           <button type="button" class="chip-btn" data-cloze-density="1">전수 100%</button>
         </div>
-        <span class="submode-note">핀(⭐)으로 찜한 취약 단어 묶음은 항상 최우선 출제됩니다.</span>
+        <span class="submode-note">핀(★)으로 찜한 취약 단어 묶음은 항상 최우선 출제됩니다.</span>
       </div>
 
       <!-- Auto-4 Step Progress Strip -->
@@ -210,7 +256,7 @@
           <div id="cloze-prompt-view" class="cloze-subview">
             <div class="cloze-stopwatch-row">
               <span class="cloze-instruction">빈칸에 들어갈 <strong id="cloze-wordcount-label">1단어</strong>를 인출하세요!</span>
-              <span id="cloze-live-timer" class="stopwatch-badge">⏱ 0.00s</span>
+              <span id="cloze-live-timer" class="stopwatch-badge">0.00s</span>
             </div>
             <form id="cloze-form" class="cloze-input-row" autocomplete="off">
               <input
@@ -224,10 +270,10 @@
             </form>
             <div class="cloze-helper-actions">
               <button type="button" id="btn-cloze-hint" class="btn btn-small btn-ghost">
-                💡 단서 힌트 (H)
+                ◈ 단서 힌트 (H)
               </button>
               <button type="button" id="btn-cloze-mental-reveal" class="btn btn-small btn-secondary">
-                👁️ 머릿속 인출 완료 · 정답 보기
+                ◎ 머릿속 인출 완료 · 정답 보기
               </button>
             </div>
           </div>
@@ -268,14 +314,14 @@
         <!-- Session Completion Summary Overlay -->
         <div id="completion-panel" class="completion-panel hidden">
           <div class="completion-header">
-            <span class="completion-icon">🏆</span>
+            <span class="completion-icon">✦</span>
             <h2 id="completion-title">인출 세션 완료!</h2>
           </div>
           <p id="completion-summary-text" class="completion-desc"></p>
           <div class="completion-actions">
-            <button type="button" id="btn-complete-replay" class="btn btn-secondary">🔁 같은 모드 다시 인출</button>
-            <button type="button" id="btn-complete-nextmode" class="btn btn-primary">🧩 다음 장기기억 단계로 심화</button>
-            <button type="button" id="btn-complete-save-srs" class="btn btn-accent">💾 장기기억 보관함에 기록</button>
+            <button type="button" id="btn-complete-replay" class="btn btn-secondary">↺ 같은 모드 다시 인출</button>
+            <button type="button" id="btn-complete-nextmode" class="btn btn-primary">▸ 다음 장기기억 단계로 심화</button>
+            <button type="button" id="btn-complete-save-srs" class="btn btn-accent">✦ 장기기억 보관함에 기록</button>
           </div>
         </div>
 
@@ -299,16 +345,16 @@
 
         <div class="transport-buttons">
           <button type="button" id="btn-restart" class="btn btn-ghost" title="처음부터 (R)">
-            ⏮ 처음
+            ↺ 처음
           </button>
           <button type="button" id="btn-prev" class="btn btn-ghost" title="이전 단어 묶음 (←)">
-            ⏪ 이전
+            ◂ 이전
           </button>
           <button type="button" id="btn-play-pause" class="btn btn-primary btn-play-main" title="재생 / 일시정지 (Space)">
             ▶ 인출 시작 (Space)
           </button>
           <button type="button" id="btn-next" class="btn btn-ghost" title="다음 단어 묶음 (→)">
-            다음 ⏩
+            다음 ▸
           </button>
         </div>
       </div>
@@ -318,8 +364,8 @@
     <section class="speed-control-panel" aria-label="한 단어 통과 속도 커스텀 조절">
       <div class="speed-panel-header">
         <div>
-          <h2 class="panel-title">⏱️ 한 단어 통과 속도 커스텀 조절</h2>
-          <p class="panel-subtitle">밀리초(ms/단어)와 분당 단어 수(WPM)를 직접 입력하거나 슬라이더로 미세 조절하세요.</p>
+          <h2 class="panel-title">◎ 한 단어 통과 속도 커스텀 조절</h2>
+          <p class="panel-subtitle">밀리초(ms) · WPM 직접 입력 또는 슬라이더 조절</p>
         </div>
         <div id="effective-exposure-badge" class="exposure-readout">
           1단어 기준 <strong>250ms</strong> · 현재 1단어 묶음 노출 <strong>250ms</strong> (240 WPM)
@@ -417,8 +463,8 @@
       <section class="workspace-card" aria-label="문장 입력 및 단어 묶음 미리보기">
         <div class="card-header">
           <div>
-            <h2 class="panel-title">📝 암기·인출할 문장 입력</h2>
-            <p class="panel-subtitle">문장을 넣으면 선택한 1·2·3단어 단위로 즉시 분해되어 따로따로 출력됩니다.</p>
+            <h2 class="panel-title">◈ 암기·인출할 문장 입력</h2>
+            <p class="panel-subtitle">입력 즉시 1·2·3단어 청크로 분리됩니다.</p>
           </div>
           <span id="editor-live-stats" class="meta-pill">0문장 · 0단어</span>
         </div>
@@ -461,8 +507,8 @@
 
           <div class="editor-btns">
             <button type="button" id="btn-clear-input" class="btn btn-ghost btn-small">지우기</button>
-            <button type="button" id="btn-save-passage" class="btn btn-secondary">💾 장기기억 보관함 저장</button>
-            <button type="button" id="btn-apply-play" class="btn btn-primary">⚡ 적용 &amp; 인출 시작</button>
+            <button type="button" id="btn-save-passage" class="btn btn-secondary">보관함 저장</button>
+            <button type="button" id="btn-apply-play" class="btn btn-primary">▶ 적용 &amp; 인출 시작</button>
           </div>
         </div>
 
@@ -480,8 +526,8 @@
       <section class="workspace-card" aria-label="장기기억 간격반복 보관함 및 취약 청크 인출소">
         <div class="card-header">
           <div>
-            <h2 class="panel-title">🧠 장기기억 SRS 보관함 &amp; 취약 인출소</h2>
-            <p class="panel-subtitle">망각곡선 주기(10분 → 1일 → 3일 → 7일+)와 반응속도(ms)를 추적해 영구 기억으로 고정합니다.</p>
+            <h2 class="panel-title">✦ 장기기억 SRS 보관함 &amp; 취약 인출소</h2>
+            <p class="panel-subtitle">망각곡선 주기(10분~7일+)와 반응속도(ms)를 추적합니다.</p>
           </div>
           <div class="backup-btns">
             <button type="button" id="btn-export-json" class="btn btn-ghost btn-small" title="장기기억 데이터 JSON 백업">내보내기</button>
@@ -515,17 +561,17 @@
         <!-- Quick Consolidation Triggers -->
         <div class="vault-quick-actions">
           <button type="button" id="btn-review-due" class="btn btn-primary btn-small">
-            🔥 복습 도래 문장 바로 인출
+            ▸ 복습 도래 문장 바로 인출
           </button>
           <button type="button" id="btn-drill-weak" class="btn btn-accent btn-small">
-            ⚡ 취약 청크만 모아서 집중 타격
+            ✦ 취약 청크만 모아서 집중 타격
           </button>
         </div>
 
         <!-- Weak Chunks Bank -->
         <div class="weak-bank-box">
           <div class="subbox-header">
-            <span class="subbox-title">⭐ 취약·오답 단어 묶음 (3회 연속 회상 성공 시 자동 졸업)</span>
+            <span class="subbox-title">★ 취약·오답 단어 묶음 (3회 연속 회상 성공 시 자동 졸업)</span>
           </div>
           <div id="weak-chunks-list" class="weak-chunks-list">
             <span class="empty-hint">인출 중 헷갈리는 구간에서 [☆ 취약 핀 (P)]을 누르거나 빈칸 테스트에서 틀리면 이곳에 자동 수집됩니다.</span>
@@ -535,7 +581,7 @@
         <!-- Saved SRS Passages List -->
         <div class="saved-passages-box">
           <div class="subbox-header">
-            <span class="subbox-title">📚 망각곡선 스케줄링 문장 목록</span>
+            <span class="subbox-title">◈ 망각곡선 스케줄링 문장 목록</span>
           </div>
           <div id="saved-passages-list" class="saved-passages-list"></div>
         </div>
@@ -550,7 +596,7 @@
   <div id="shortcuts-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h2 id="modal-title">⌨️ 단축키 &amp; 장기기억 고속 안착 가이드</h2>
+        <h2 id="modal-title">⌘ 단축키 &amp; 장기기억 고속 안착 가이드</h2>
         <button type="button" id="btn-shortcuts-close" class="btn btn-ghost btn-small" aria-label="닫기">✕ 닫기</button>
       </div>
       <div class="modal-body">
@@ -559,13 +605,14 @@
           <div class="sc-row"><kbd>Alt + 1 / 2 / 3</kbd><span><strong>1단어 / 2단어 / 3단어</strong> 출력 단위 즉시 전환</span></div>
           <div class="sc-row"><kbd>←</kbd> / <kbd>→</kbd><span>이전 / 다음 단어 묶음 이동</span></div>
           <div class="sc-row"><kbd>[</kbd> / <kbd>]</kbd><span>한 단어 통과 속도 15ms 감속 / 15ms 가속</span></div>
-          <div class="sc-row"><kbd>P</kbd><span>현재 단어 묶음 취약 핀(⭐) 고정/해제</span></div>
+          <div class="sc-row"><kbd>F</kbd><span>주변 설정 패널 숨김 · <strong>저인지부하 집중 시야</strong> 전환</span></div>
+          <div class="sc-row"><kbd>P</kbd><span>현재 단어 묶음 취약 핀(★) 고정/해제</span></div>
           <div class="sc-row"><kbd>H</kbd><span>빈칸 능동 회상 중 초성 → 첫글자 단서 힌트</span></div>
           <div class="sc-row"><kbd>1 ~ 4</kbd><span>머릿속 인출 확인 후 자가 속도·정확도 평가</span></div>
           <div class="sc-row"><kbd>R</kbd><span>처음부터 다시 시작</span></div>
         </div>
         <div class="science-tip-box">
-          <h3>🧠 왜 단순 속독보다 장기기억에 3배 빨리 안착할까요?</h3>
+          <h3>✦ 왜 단순 속독보다 장기기억에 3배 빨리 안착할까요?</h3>
           <ul>
             <li><strong>청킹 분리 인출 (1·2·3단어)</strong>: 작업기억(Working Memory) 병목을 막고 의미 단위로 시각 인출 회로를 엽니다.</li>
             <li><strong>선행 단서 생성 효과 (Generation Effect)</strong>: 초성(<code>ㄱㅇ ㅇㅊ</code>)만 보고 뇌가 먼저 단어를 끄집어낸 직후 정답을 볼 때 해마 시냅스 강화가 극대화됩니다.</li>

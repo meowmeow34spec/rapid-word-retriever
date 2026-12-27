@@ -30,7 +30,7 @@
   const STARTER_PRESETS = [
     {
       id: "preset-cog-ltm",
-      title: "🧠 인지심리학 · 장기기억 고속 안착 원리",
+      title: "인지심리학 · 장기기억 안착 원리",
       category: "인지과학",
       recommendedChunkSize: 2,
       recommendedMsPerWord: 250,
@@ -41,7 +41,7 @@
     },
     {
       id: "preset-eng-fluency",
-      title: "🌐 영어 직독직해 · 청킹 스피드 인출",
+      title: "영어 직독직해 · 청킹 스피드 인출",
       category: "영어구문",
       recommendedChunkSize: 3,
       recommendedMsPerWord: 240,
@@ -52,7 +52,7 @@
     },
     {
       id: "preset-exam-def",
-      title: "📘 전공 · 자격증 핵심 정의 암기",
+      title: "전공 · 자격증 핵심 정의 암기",
       category: "시험암기",
       recommendedChunkSize: 2,
       recommendedMsPerWord: 280,
@@ -62,7 +62,7 @@
     },
     {
       id: "preset-speech-pitch",
-      title: "🎤 면접 · 발표 핵심 스피치 각인",
+      title: "면접 · 발표 핵심 스피치 각인",
       category: "스피치",
       recommendedChunkSize: 1,
       recommendedMsPerWord: 220,
@@ -82,7 +82,7 @@
     cueRatio: 0.55,
     clozeDensity: 0.4,
     orpEnabled: true,
-    theme: "dark",
+    theme: "light",
     soundEnabled: false,
     ttsEnabled: false
   };
@@ -503,7 +503,7 @@
 
   function createInitialState() {
     return {
-      version: 1,
+      version: 2,
       settings: { ...DEFAULT_SETTINGS },
       passages: [],
       weakChunks: [],
@@ -618,7 +618,7 @@
       Math.min(1.0, Number.isFinite(densityNum) && densityNum > 0 ? densityNum : 0.4)
     );
     next.orpEnabled = Boolean(next.orpEnabled);
-    next.theme = next.theme === "light" ? "light" : "dark";
+    next.theme = next.theme === "dark" ? "dark" : "light";
     next.soundEnabled = Boolean(next.soundEnabled);
     next.ttsEnabled = Boolean(next.ttsEnabled);
     return next;
@@ -665,6 +665,10 @@
 
         if (parsed.settings && typeof parsed.settings === "object") {
           base.settings = sanitizeSettingsRecord(DEFAULT_SETTINGS, parsed.settings);
+          // Migrate legacy v1 dark-slate default to v2 Frutiger Aero daylight once while preserving all other settings
+          if (!(Number(parsed.version) >= 2)) {
+            base.settings.theme = DEFAULT_SETTINGS.theme;
+          }
         }
 
         if (Array.isArray(parsed.passages)) {

@@ -29,6 +29,7 @@
     let orpEnabled = initialSettings.orpEnabled !== false;
     let soundEnabled = Boolean(initialSettings.soundEnabled);
     let ttsEnabled = Boolean(initialSettings.ttsEnabled);
+    let zenFocusEnabled = false;
     let stopwatchRafId = null;
     let clozePromptOriginPerf = 0;
     let toastTimerId = null;
@@ -56,6 +57,7 @@
       html: document.documentElement,
       appShell: document.querySelector(".app-shell"),
       btnQuickAuto4: document.getElementById("btn-quick-auto4"),
+      btnFocusToggle: document.getElementById("btn-focus-toggle"),
       btnSoundToggle: document.getElementById("btn-sound-toggle"),
       btnTtsToggle: document.getElementById("btn-tts-toggle"),
       btnThemeToggle: document.getElementById("btn-theme-toggle"),
@@ -275,16 +277,38 @@
     function applyTheme(theme) {
       const clean = theme === "light" ? "light" : "dark";
       el.html.setAttribute("data-theme", clean);
-      el.btnThemeToggle.textContent = clean === "dark" ? "☀️ 라이트 모드" : "🌙 다크 모드";
+      el.btnThemeToggle.textContent = clean === "dark" ? "☼ 라이트 모드" : "☾ 다크 모드";
       store.updateSettings({ theme: clean });
     }
 
+    function applyZenFocus(nextVal, announce = false) {
+      zenFocusEnabled = Boolean(nextVal);
+      if (el.appShell) {
+        el.appShell.setAttribute("data-zen-focus", zenFocusEnabled ? "true" : "false");
+      }
+      if (el.btnFocusToggle) {
+        el.btnFocusToggle.setAttribute("aria-pressed", String(zenFocusEnabled));
+        el.btnFocusToggle.textContent = zenFocusEnabled ? "◎ 집중 시야 ON" : "◎ 집중 시야";
+      }
+      if (announce) {
+        showToast(
+          zenFocusEnabled
+            ? "◎ 저인지부하 집중 시야 활성화 (주변 패널 숨김 · 해제: F)"
+            : "전체 워크스페이스 시야로 복귀했습니다."
+        );
+      }
+    }
+
     function syncHeaderTogglesUI() {
+      if (el.btnFocusToggle) {
+        el.btnFocusToggle.setAttribute("aria-pressed", String(zenFocusEnabled));
+        el.btnFocusToggle.textContent = zenFocusEnabled ? "◎ 집중 시야 ON" : "◎ 집중 시야";
+      }
       el.btnSoundToggle.setAttribute("aria-pressed", String(soundEnabled));
-      el.btnSoundToggle.textContent = soundEnabled ? "🔊 효과음 ON" : "🔇 효과음 OFF";
+      el.btnSoundToggle.textContent = soundEnabled ? "♪ 효과음 ON" : "♪ 효과음 OFF";
 
       el.btnTtsToggle.setAttribute("aria-pressed", String(ttsEnabled));
-      el.btnTtsToggle.textContent = ttsEnabled ? "🗣️ 음성 ON" : "🗣️ 음성 OFF";
+      el.btnTtsToggle.textContent = ttsEnabled ? "◈ 음성 ON" : "◈ 음성 OFF";
 
       el.chkOrpGuide.checked = orpEnabled;
       el.stageArena.setAttribute("data-orp", orpEnabled ? "on" : "off");
@@ -296,7 +320,7 @@
       clozePromptOriginPerf = performance.now();
       function tick() {
         const elapsedSec = Math.max(0, (performance.now() - clozePromptOriginPerf) / 1000);
-        el.clozeLiveTimer.textContent = `⏱ ${elapsedSec.toFixed(2)}s`;
+        el.clozeLiveTimer.textContent = `${elapsedSec.toFixed(2)}s`;
         stopwatchRafId = requestAnimationFrame(tick);
       }
       stopwatchRafId = requestAnimationFrame(tick);
@@ -351,7 +375,7 @@
 
       // Phase Banner Tag
       if (snapshot.inRevengePhase) {
-        el.arenaPhaseTag.textContent = `🔥 오답 하이퍼코렉션 재인출 (남은 취약 묶음 ${snapshot.revengeRemaining}개)`;
+        el.arenaPhaseTag.textContent = `✦ 오답 하이퍼코렉션 재인출 (남은 취약 묶음 ${snapshot.revengeRemaining}개)`;
         el.arenaPhaseTag.className = "arena-phase-tag revenge";
       } else if (snapshot.effectiveMode === "cued" && snapshot.subPhase === "cue") {
         const cueName =
@@ -360,7 +384,7 @@
             : snapshot.effectiveCueStyle === "blind"
               ? "블라인드 예측"
               : "초성·이니셜 단서";
-        el.arenaPhaseTag.textContent = `🧩 ${cueName} · 정답 노출 전 먼저 떠올리세요!`;
+        el.arenaPhaseTag.textContent = `◈ ${cueName} · 정답 노출 전 먼저 떠올리세요!`;
         el.arenaPhaseTag.className = "arena-phase-tag";
       } else if (snapshot.effectiveMode === "cued" && snapshot.subPhase === "reveal") {
         el.arenaPhaseTag.textContent = "✓ 정답 확인 및 기억 강화";
@@ -374,7 +398,7 @@
               : snapshot.hintLevel === 1
                 ? "1차 힌트: 초성·이니셜 단서"
                 : "2차 힌트: 첫 글자 단서";
-        el.arenaPhaseTag.textContent = `🎯 ${hintDesc}`;
+        el.arenaPhaseTag.textContent = `◎ ${hintDesc}`;
         el.arenaPhaseTag.className = "arena-phase-tag";
       } else {
         el.arenaPhaseTag.classList.add("hidden");
@@ -588,20 +612,20 @@
 
         el.completionTitle.textContent =
           snapshot.mode === "auto4"
-            ? "🏆 4단계 장기기억 자동 안착 코스 완주!"
-            : "🏆 단어 인출 세션 완료!";
+            ? "✦ 4단계 장기기억 자동 안착 코스 완주!"
+            : "✦ 단어 인출 세션 완료!";
         el.completionSummaryText.textContent = parts.join(" · ");
 
         const nextModeLabel =
           snapshot.mode === "rsvp"
-            ? "🧩 2단계: 초성·단서 인출로 심화"
+            ? "◈ 2단계: 초성·단서 인출로 심화"
             : snapshot.mode === "cued"
-              ? "🎯 3단계: 빈칸 능동 회상 검증"
-              : "🚀 4단계 자동 안착 루프 실행";
+              ? "◎ 3단계: 빈칸 능동 회상 검증"
+              : "✦ 4단계 자동 안착 루프 실행";
         el.btnCompleteNextmode.textContent = nextModeLabel;
         el.btnCompleteSaveSrs.textContent = sessionSrsRecorded
           ? "✓ 보관함 기록됨"
-          : "💾 장기기억 보관함에 기록";
+          : "✦ 장기기억 보관함에 기록";
       }
     }
 
@@ -726,7 +750,7 @@
           const chip = document.createElement("span");
           chip.className = "weak-chip";
           const txt = document.createElement("span");
-          txt.textContent = `${wc.pinned ? "⭐ " : "⚡ "}${wc.text}`;
+          txt.textContent = `${wc.pinned ? "★ " : "✦ "}${wc.text}`;
           const delBtn = document.createElement("button");
           delBtn.type = "button";
           delBtn.setAttribute("aria-label", `${wc.text} 취약 청크 삭제`);
@@ -749,7 +773,7 @@
         const empty = document.createElement("span");
         empty.className = "empty-hint";
         empty.textContent =
-          "아직 저장된 장기기억 문장이 없습니다. 왼쪽 입력창에서 [💾 장기기억 보관함 저장]을 눌러 망각곡선 관리를 시작하세요.";
+          "아직 저장된 장기기억 문장이 없습니다. 왼쪽 입력창에서 [보관함 저장]을 눌러 망각곡선 관리를 시작하세요.";
         el.savedPassagesList.appendChild(empty);
       } else {
         st.passages.forEach((p) => {
@@ -807,7 +831,7 @@
           const btnLoadCloze = document.createElement("button");
           btnLoadCloze.type = "button";
           btnLoadCloze.className = "btn btn-small btn-primary";
-          btnLoadCloze.textContent = "🎯 능동 회상 복습";
+          btnLoadCloze.textContent = "◎ 능동 회상 복습";
           btnLoadCloze.addEventListener("click", () => {
             loadPassageIntoStage(p, "cloze", true);
           });
@@ -815,7 +839,7 @@
           const btnLoadAuto4 = document.createElement("button");
           btnLoadAuto4.type = "button";
           btnLoadAuto4.className = "btn btn-small btn-accent";
-          btnLoadAuto4.textContent = "🚀 4단계 안착";
+          btnLoadAuto4.textContent = "✦ 4단계 안착";
           btnLoadAuto4.addEventListener("click", () => {
             loadPassageIntoStage(p, "auto4", true);
           });
@@ -877,7 +901,7 @@
       const pinned = store.isChunkPinned(chunk.text);
       el.btnPinChunk.classList.toggle("pinned", pinned);
       el.btnPinChunk.setAttribute("aria-pressed", String(pinned));
-      el.btnPinChunk.textContent = pinned ? "⭐ 취약 핀 고정됨" : "☆ 취약 핀 (P)";
+      el.btnPinChunk.textContent = pinned ? "★ 취약 핀 고정됨" : "☆ 취약 핀 (P)";
     }
 
     function syncSpeedControlsUI(snapshot) {
@@ -1001,17 +1025,28 @@
       el.chunkScrubber.value = String(snapshot.currentIndex);
 
       if (snapshot.status === "playing" || snapshot.status === "step_transition") {
-        el.btnPlayPause.textContent = "⏸ 일시정지 (Space)";
+        el.btnPlayPause.textContent = "❚❚ 일시정지 (Space)";
       } else if (snapshot.status === "cloze_prompt") {
-        el.btnPlayPause.textContent = "👁️ 정답 확인 (Space)";
+        el.btnPlayPause.textContent = "◎ 정답 확인 (Space)";
       } else if (snapshot.status === "cloze_feedback") {
         el.btnPlayPause.textContent = "▶ 다음 묶음 계속 (Space)";
       } else if (snapshot.status === "paused") {
         el.btnPlayPause.textContent = "▶ 이어서 인출 (Space)";
       } else if (snapshot.status === "completed") {
-        el.btnPlayPause.textContent = "🔁 다시 인출 (Space)";
+        el.btnPlayPause.textContent = "↺ 다시 인출 (Space)";
       } else {
         el.btnPlayPause.textContent = "▶ 인출 시작 (Space)";
+      }
+
+      // Automatic peripheral cognitive-calm state during active retrieval phases
+      const isRetrievalActive =
+        snapshot.status === "playing" ||
+        snapshot.status === "step_transition" ||
+        snapshot.status === "cloze_prompt" ||
+        snapshot.status === "cloze_rate" ||
+        snapshot.status === "cloze_feedback";
+      if (el.appShell) {
+        el.appShell.setAttribute("data-retrieval-active", isRetrievalActive ? "true" : "false");
       }
     }
 
@@ -1215,7 +1250,7 @@
       cancelSpeech();
       if (!applyEditorTextToController(controller.getSnapshot().isDrillDoc)) return;
       controller.setMode("auto4", true);
-      showToast("🚀 4단계 장기기억 자동 안착 루프를 시작합니다!");
+      showToast("✦ 4단계 장기기억 자동 안착 루프를 시작합니다!");
     });
 
     // Submode Options
@@ -1291,7 +1326,7 @@
       renderVaultUI();
       showToast(
         res.pinned
-          ? `⭐ "${snap.currentChunk.text}" 취약 청크로 핀 고정됨`
+          ? `★ "${snap.currentChunk.text}" 취약 청크로 핀 고정됨`
           : "취약 핀 고정을 해제했습니다."
       );
     });
@@ -1545,7 +1580,7 @@
         el.btnCompleteSaveSrs.textContent = "✓ 보관함 기록됨";
       }
       renderVaultUI();
-      showToast(`💾 "${saved.title}" 장기기억 SRS 보관함에 저장 완료!`);
+      showToast(`✦ "${saved.title}" 장기기억 SRS 보관함에 저장 완료!`);
     }
 
     el.btnSavePassage.addEventListener("click", () => {
@@ -1566,7 +1601,7 @@
         return;
       }
       loadPassageIntoStage(due[0], "cloze", true);
-      showToast(`🔥 복습 도래 문장 "${due[0].title}" 능동 회상 시작!`);
+      showToast(`▸ 복습 도래 문장 "${due[0].title}" 능동 회상 시작!`);
     });
 
     el.btnDrillWeak.addEventListener("click", () => {
@@ -1678,6 +1713,12 @@
     });
 
     // Header Toggles & Modal
+    if (el.btnFocusToggle) {
+      el.btnFocusToggle.addEventListener("click", () => {
+        applyZenFocus(!zenFocusEnabled, true);
+      });
+    }
+
     el.btnThemeToggle.addEventListener("click", () => {
       const curr = el.html.getAttribute("data-theme") === "light" ? "light" : "dark";
       applyTheme(curr === "dark" ? "light" : "dark");
@@ -1859,6 +1900,9 @@
       } else if (e.key === "]" || e.code === "BracketRight") {
         e.preventDefault();
         applyCustomMs(snap.config.msPerWord - 15);
+      } else if (e.key === "f" || e.key === "F" || e.code === "KeyF") {
+        e.preventDefault();
+        applyZenFocus(!zenFocusEnabled, true);
       } else if (e.key === "p" || e.key === "P" || e.code === "KeyP") {
         e.preventDefault();
         el.btnPinChunk.click();

@@ -527,6 +527,41 @@ async function runSuite3MemorySystem() {
     "BACKUP-NONSCHEMA-INFINITY-GUARD",
     "비백업 JSON 객체(package.json/{}) 오가져오기 시 데이터 증발 원천 차단 및 Infinity/음수 통계 방어 확인"
   );
+
+  // Frutiger Aero v2 daylight default + legacy v1 dark-slate migration + v2 explicit dark persistence
+  const migMap = {
+    [MemorySystem.STORAGE_KEY]: JSON.stringify({
+      version: 1,
+      settings: { theme: "dark", chunkSize: 2, msPerWord: 190 },
+      passages: [{ id: "p_v1", title: "기존보관문장", text: "레거시 스토리지 보존 테스트" }]
+    })
+  };
+  const migStorage = {
+    getItem(k) {
+      return Object.prototype.hasOwnProperty.call(migMap, k) ? migMap[k] : null;
+    },
+    setItem(k, v) {
+      migMap[k] = String(v);
+    }
+  };
+  const freshAeroStore = MemorySystem.createMemoryStore({ getItem: () => null, setItem: () => {} });
+  const migratedStore = MemorySystem.createMemoryStore(migStorage);
+  const migratedToLight =
+    migratedStore.getState().version === 2 &&
+    migratedStore.getState().settings.theme === "light" &&
+    migratedStore.getState().settings.chunkSize === 2 &&
+    migratedStore.getState().settings.msPerWord === 190 &&
+    migratedStore.getState().passages.length === 1;
+
+  migratedStore.updateSettings({ theme: "dark" });
+  const reloadedV2Dark = MemorySystem.createMemoryStore(migStorage);
+  assert(
+    freshAeroStore.getState().settings.theme === "light" &&
+      migratedToLight &&
+      reloadedV2Dark.getState().settings.theme === "dark",
+    "AERO-DEFAULT-AND-V1-MIGRATION",
+    "푸루티거 에어로 라이트 기본 테마 · v1 레거시 테마 1회 마이그레이션(문장/속도 보존) · v2 다크 선택 영속성 검증"
+  );
 }
 
 /* ==========================================================================
@@ -2139,6 +2174,117 @@ async function runSuite5BrowserE2E() {
         mobileAndContrastAudit.minBtnContrast >= 4.8,
       "E2E-WCAG-CONTRAST",
       `다크/라이트 양 테마 WCAG 명도 대비 통과 (단어 슬롯 ${mobileAndContrastAudit.minWordContrast.toFixed(1)}:1 AAA, 버튼 ${mobileAndContrastAudit.minBtnContrast.toFixed(1)}:1 AA+)`
+    );
+
+    // 7) Frutiger Aero Glass Surface & Low-Cognitive-Load Focus Architecture Verification
+    const aeroAndFocusAudit = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise((r) => setTimeout(r, ms));
+      const { controller } = window.__NeuroRetrieverApp;
+
+      const atmo = document.querySelector(".aero-atmosphere");
+      const header = document.querySelector(".app-header");
+      const stageCard = document.querySelector(".retrieval-stage-card");
+      const playBtn = document.getElementById("btn-play-pause");
+      const auto4Btn = document.getElementById("btn-quick-auto4");
+      const orbSvg = document.querySelector(".brand-orb-svg");
+      const shell = document.querySelector(".app-shell");
+      const focusBtn = document.getElementById("btn-focus-toggle");
+      const workspaceGrid = document.querySelector(".workspace-grid");
+      const ta = document.getElementById("sentence-input");
+
+      const atmoNonBlocking = Boolean(atmo && getComputedStyle(atmo).pointerEvents === "none");
+      const headerBlur =
+        getComputedStyle(header).backdropFilter || getComputedStyle(header).webkitBackdropFilter || "";
+      const stageBlur =
+        getComputedStyle(stageCard).backdropFilter || getComputedStyle(stageCard).webkitBackdropFilter || "";
+      const hasAeroGelGradients =
+        getComputedStyle(playBtn).backgroundImage.includes("linear-gradient") &&
+        getComputedStyle(auto4Btn).backgroundImage.includes("linear-gradient");
+      const orbRect = orbSvg ? orbSvg.getBoundingClientRect() : { width: 0, height: 0 };
+
+      // Reset to clean 3-word sentence in RSVP mode to test automatic peripheral calm
+      ta.value = "푸루티거 에어로 저인지부하 단어 인출 스테이지";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("mode-tab-rsvp").click();
+      const calmIdle = shell.getAttribute("data-retrieval-active") === "false";
+
+      document.getElementById("btn-play-pause").click();
+      const calmWhilePlaying = shell.getAttribute("data-retrieval-active") === "true";
+      document.getElementById("btn-play-pause").click(); // Pause
+      const calmAfterPause = shell.getAttribute("data-retrieval-active") === "false";
+
+      // Browser Ctrl+F must NOT be hijacked, and typing 'f' inside textarea must NOT toggle Zen Focus
+      const ctrlF = new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true
+      });
+      document.dispatchEvent(ctrlF);
+      const ctrlFNotHijacked = !ctrlF.defaultPrevented && shell.getAttribute("data-zen-focus") === "false";
+
+      ta.focus();
+      const keyFInInput = new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        bubbles: true,
+        cancelable: true
+      });
+      ta.dispatchEvent(keyFInInput);
+      const inputFIgnored = shell.getAttribute("data-zen-focus") === "false";
+      ta.blur();
+
+      // Toggle Zen Focus ON via button, check 360px zero-overflow & workspace hidden, then toggle OFF via 'F' shortcut
+      focusBtn.click();
+      await sleepDom(40);
+      const zenOnOk =
+        shell.getAttribute("data-zen-focus") === "true" &&
+        focusBtn.getAttribute("aria-pressed") === "true" &&
+        getComputedStyle(workspaceGrid).display === "none" &&
+        document.documentElement.scrollWidth <= window.innerWidth;
+
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", code: "KeyF", bubbles: true, cancelable: true })
+      );
+      await sleepDom(40);
+      const zenOffViaShortcut =
+        shell.getAttribute("data-zen-focus") === "false" &&
+        focusBtn.getAttribute("aria-pressed") === "false" &&
+        getComputedStyle(workspaceGrid).display !== "none";
+
+      return {
+        atmoNonBlocking,
+        hasGlassBlur: headerBlur.includes("blur") && stageBlur.includes("blur"),
+        hasAeroGelGradients,
+        orbRendered: orbRect.width >= 24 && orbRect.height >= 24,
+        calmLifecycleOk: calmIdle && calmWhilePlaying && calmAfterPause,
+        ctrlFNotHijacked,
+        inputFIgnored,
+        zenOnOk,
+        zenOffViaShortcut
+      };
+    })()`);
+
+    assert(
+      aeroAndFocusAudit.atmoNonBlocking &&
+        aeroAndFocusAudit.hasGlassBlur &&
+        aeroAndFocusAudit.hasAeroGelGradients &&
+        aeroAndFocusAudit.orbRendered,
+      "E2E-AERO-GLASS-SURFACE",
+      "푸루티거 에어로 반투명 프로스티드 글래스(backdrop-filter)·광택 젤 그라디언트·아쿠아 오브 SVG·배경 비간섭 검증",
+      JSON.stringify(aeroAndFocusAudit)
+    );
+
+    assert(
+      aeroAndFocusAudit.calmLifecycleOk &&
+        aeroAndFocusAudit.ctrlFNotHijacked &&
+        aeroAndFocusAudit.inputFIgnored &&
+        aeroAndFocusAudit.zenOnOk &&
+        aeroAndFocusAudit.zenOffViaShortcut,
+      "E2E-COGNITIVE-CALM-AND-ZEN-FOCUS",
+      "인출 중 주변 패널 자동 감광(인지비용 절감) · 집중 시야(버튼/F키) 전환 · Ctrl+F 및 입력창 단축키 비간섭 검증",
+      JSON.stringify(aeroAndFocusAudit)
     );
 
     assert(
