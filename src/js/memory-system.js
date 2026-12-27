@@ -596,15 +596,27 @@
       ...(patch && typeof patch === "object" ? patch : {})
     };
     next.chunkSize = ChunkEngine.clampChunkSize(next.chunkSize);
-    next.msPerWord = Math.max(40, Math.min(5000, Math.round(Number(next.msPerWord) || 250)));
+    const msNum = Number(next.msPerWord);
+    next.msPerWord = Math.max(
+      40,
+      Math.min(5000, Math.round(Number.isFinite(msNum) && msNum > 0 ? msNum : 250))
+    );
     next.speedScalingMode = next.speedScalingMode === "fixed" ? "fixed" : "proportional";
     next.cognitivePause = Boolean(next.cognitivePause);
     next.respectSentenceBoundaries = Boolean(next.respectSentenceBoundaries);
     if (!["chosung", "firstChar", "blind"].includes(next.cueStyle)) {
       next.cueStyle = "chosung";
     }
-    next.cueRatio = Math.max(0.25, Math.min(0.8, Number(next.cueRatio) || 0.55));
-    next.clozeDensity = Math.max(0.2, Math.min(1.0, Number(next.clozeDensity) || 0.4));
+    const ratioNum = Number(next.cueRatio);
+    next.cueRatio = Math.max(
+      0.25,
+      Math.min(0.8, Number.isFinite(ratioNum) && ratioNum > 0 ? ratioNum : 0.55)
+    );
+    const densityNum = Number(next.clozeDensity);
+    next.clozeDensity = Math.max(
+      0.2,
+      Math.min(1.0, Number.isFinite(densityNum) && densityNum > 0 ? densityNum : 0.4)
+    );
     next.orpEnabled = Boolean(next.orpEnabled);
     next.theme = next.theme === "light" ? "light" : "dark";
     next.soundEnabled = Boolean(next.soundEnabled);
@@ -617,19 +629,21 @@
     if (!rawStats || typeof rawStats !== "object" || Array.isArray(rawStats)) {
       return base;
     }
+    const toNonNegInt = (val) => {
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+    };
+    const toPosLatency = (val) => {
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+    };
     return {
-      totalSessions: Math.max(0, Math.round(Number(rawStats.totalSessions) || 0)),
-      totalWordsRetrieved: Math.max(0, Math.round(Number(rawStats.totalWordsRetrieved) || 0)),
-      totalActiveRecalls: Math.max(0, Math.round(Number(rawStats.totalActiveRecalls) || 0)),
-      correctActiveRecalls: Math.max(0, Math.round(Number(rawStats.correctActiveRecalls) || 0)),
-      fastestLatencyMs:
-        Number(rawStats.fastestLatencyMs) > 0
-          ? Math.round(Number(rawStats.fastestLatencyMs))
-          : null,
-      avgLatencyMs:
-        Number(rawStats.avgLatencyMs) > 0
-          ? Math.round(Number(rawStats.avgLatencyMs))
-          : null
+      totalSessions: toNonNegInt(rawStats.totalSessions),
+      totalWordsRetrieved: toNonNegInt(rawStats.totalWordsRetrieved),
+      totalActiveRecalls: toNonNegInt(rawStats.totalActiveRecalls),
+      correctActiveRecalls: toNonNegInt(rawStats.correctActiveRecalls),
+      fastestLatencyMs: toPosLatency(rawStats.fastestLatencyMs),
+      avgLatencyMs: toPosLatency(rawStats.avgLatencyMs)
     };
   }
 
@@ -909,25 +923,34 @@
         return { ok: false, error: "백업 데이터 구조를 찾을 수 없습니다." };
       }
 
-      const passages = Array.isArray(payload.passages)
+      const hasPassagesKey = Array.isArray(payload.passages);
+      const hasWeakChunksKey = Array.isArray(payload.weakChunks);
+      const hasStatsKey = Boolean(
+        payload.stats && typeof payload.stats === "object" && !Array.isArray(payload.stats)
+      );
+      const hasSettingsKey = Boolean(
+        payload.settings &&
+          typeof payload.settings === "object" &&
+          !Array.isArray(payload.settings)
+      );
+
+      if (!hasPassagesKey && !hasWeakChunksKey && !hasStatsKey && !hasSettingsKey) {
+        return { ok: false, error: "백업 데이터 구조를 찾을 수 없습니다." };
+      }
+
+      const passages = hasPassagesKey
         ? payload.passages.map((p, idx) => sanitizePassageRecord(p, idx)).filter(Boolean)
         : [];
-      const weakChunks = Array.isArray(payload.weakChunks)
+      const weakChunks = hasWeakChunksKey
         ? payload.weakChunks.map((w, idx) => sanitizeWeakChunkRecord(w, idx)).filter(Boolean)
         : [];
 
       state.passages = passages;
       state.weakChunks = weakChunks;
-      if (payload.stats && typeof payload.stats === "object" && !Array.isArray(payload.stats)) {
-        state.stats = sanitizeStatsRecord(payload.stats);
-      } else {
-        state.stats = createInitialState().stats;
-      }
-      if (
-        payload.settings &&
-        typeof payload.settings === "object" &&
-        !Array.isArray(payload.settings)
-      ) {
+      state.stats = hasStatsKey
+        ? sanitizeStatsRecord(payload.stats)
+        : createInitialState().stats;
+      if (hasSettingsKey) {
         state.settings = sanitizeSettingsRecord(DEFAULT_SETTINGS, payload.settings);
       }
       persist();

@@ -36,6 +36,8 @@
     let lastSpokenChunkKey = "";
     let sessionSrsRecorded = false;
     let lastAutoAdvancePerf = 0;
+    let clozeAutoAdvanceTimerId = null;
+    let modalReturnFocusEl = null;
 
     const controller = PlaybackController.createPlaybackController({
       chunkSize: initialSettings.chunkSize,
@@ -220,13 +222,28 @@
 
     function cancelSpeech(force = false) {
       lastSpokenChunkKey = "";
-      if (!force && !ttsEnabled) return;
       try {
-        if (root.speechSynthesis && typeof root.speechSynthesis.cancel === "function") {
-          root.speechSynthesis.cancel();
+        const synth = root.speechSynthesis;
+        if (!synth || typeof synth.cancel !== "function") return;
+        if (force || ttsEnabled || synth.speaking || synth.pending) {
+          synth.cancel();
         }
       } catch (_) {
         // Ignore speechSynthesis failures
+      }
+    }
+
+    function isShortcutsModalOpen() {
+      return Boolean(el.shortcutsModal && !el.shortcutsModal.classList.contains("hidden"));
+    }
+
+    function clearClozeAutoAdvance(revealContinueBtn = false) {
+      if (clozeAutoAdvanceTimerId !== null) {
+        clearTimeout(clozeAutoAdvanceTimerId);
+        clozeAutoAdvanceTimerId = null;
+      }
+      if (revealContinueBtn && controller.getSnapshot().status === "cloze_feedback") {
+        el.btnClozeContinue.classList.remove("hidden");
       }
     }
 
@@ -491,11 +508,13 @@
         ) {
           el.clozeAnswerInput.value = "";
           startClozeStopwatch();
-          try {
-            el.clozeAnswerInput.focus({ preventScroll: true });
-          } catch (_) {}
+          if (!isShortcutsModalOpen()) {
+            try {
+              el.clozeAnswerInput.focus({ preventScroll: true });
+            } catch (_) {}
+          }
           setTimeout(() => {
-            if (controller.getSnapshot().status === "cloze_prompt") {
+            if (controller.getSnapshot().status === "cloze_prompt" && !isShortcutsModalOpen()) {
               try {
                 el.clozeAnswerInput.focus({ preventScroll: true });
               } catch (_) {}
@@ -827,9 +846,11 @@
     }
 
     function loadPassageIntoStage(passage, targetMode = "rsvp", autoStart = false) {
+      clearClozeAutoAdvance(false);
       activePassageId = passage.id;
       el.passageTitleInput.value = passage.title;
       el.sentenceInput.value = passage.text;
+      loadedNormalizedText = ChunkEngine.sanitizeInputText(passage.text);
       el.inputValidationMsg.classList.add("hidden");
 
       store.updateSettings({
@@ -1140,7 +1161,7 @@
       }
 
       el.inputValidationMsg.classList.add("hidden");
-      if (forceReset || clean !== loadedNormalizedText || controller.getSnapshot().isDrillDoc) {
+      if (forceReset || clean !== loadedNormalizedText) {
         const matchingSaved = store.getState().passages.find((p) => p.text === clean);
         activePassageId = matchingSaved ? matchingSaved.id : null;
         loadedNormalizedText = clean;
@@ -1182,15 +1203,17 @@
     // 4 Cognitive Mode Tabs
     el.modeTabs.forEach((tab) => {
       tab.addEventListener("click", () => {
+        clearClozeAutoAdvance(false);
         cancelSpeech();
-        applyEditorTextToController(false);
+        applyEditorTextToController(controller.getSnapshot().isDrillDoc);
         controller.setMode(tab.dataset.mode, false);
       });
     });
 
     el.btnQuickAuto4.addEventListener("click", () => {
+      clearClozeAutoAdvance(false);
       cancelSpeech();
-      if (!applyEditorTextToController(false)) return;
+      if (!applyEditorTextToController(controller.getSnapshot().isDrillDoc)) return;
       controller.setMode("auto4", true);
       showToast("🚀 4단계 장기기억 자동 안착 루프를 시작합니다!");
     });
@@ -1282,6 +1305,7 @@
 
     el.clozeForm.addEventListener("submit", (e) => {
       e.preventDefault();
+      clearClozeAutoAdvance(false);
       const val = el.clozeAnswerInput.value;
       if (!val.trim()) {
         // Empty Enter acts as mental reveal shortcut if user didn't type
@@ -1291,15 +1315,30 @@
       const resSnap = controller.submitTypedRecall(val);
       const expectedFeedback = resSnap.lastClozeFeedback;
       if (expectedFeedback && expectedFeedback.isCorrect) {
-        setTimeout(() => {
+        const docHidden = Boolean(document.hidden || document.visibilityState === "hidden");
+        if (isShortcutsModalOpen() || docHidden) {
+          el.btnClozeContinue.classList.remove("hidden");
+          return;
+        }
+        clozeAutoAdvanceTimerId = setTimeout(() => {
+          clozeAutoAdvanceTimerId = null;
           const liveSnap = controller.getSnapshot();
           if (
-            liveSnap.status === "cloze_feedback" &&
-            liveSnap.lastClozeFeedback === expectedFeedback
+            liveSnap.status !== "cloze_feedback" ||
+            liveSnap.lastClozeFeedback !== expectedFeedback
           ) {
-            lastAutoAdvancePerf = performance.now();
-            controller.confirmClozeContinue();
+            return;
           }
+          if (
+            isShortcutsModalOpen() ||
+            document.hidden ||
+            document.visibilityState === "hidden"
+          ) {
+            el.btnClozeContinue.classList.remove("hidden");
+            return;
+          }
+          lastAutoAdvancePerf = performance.now();
+          controller.confirmClozeContinue();
         }, 550);
       }
     });
@@ -1537,6 +1576,14 @@
         showToast("아직 수집된 취약 청크가 없습니다. 인출 중 [☆ 취약 핀 (P)]으로 표시해 보세요!");
         return;
       }
+      clearClozeAutoAdvance(false);
+      cancelSpeech();
+      if (
+        controller.getSnapshot().status === "playing" ||
+        controller.getSnapshot().status === "step_transition"
+      ) {
+        controller.pause();
+      }
       activePassageId = null;
       el.passageTitleInput.value = "⚡ 취약 청크 집중 타격 훈련";
       el.sentenceInput.value = drillText;
@@ -1562,8 +1609,10 @@
     });
 
     function syncRestoredSettingsToApp() {
-      const currStatus = controller.getSnapshot().status;
-      if (currStatus === "playing" || currStatus === "step_transition") {
+      clearClozeAutoAdvance(true);
+      sessionSrsRecorded = false;
+      const currSnap = controller.getSnapshot();
+      if (currSnap.status === "playing" || currSnap.status === "step_transition") {
         controller.pause();
       }
       const s = store.getState().settings;
@@ -1576,12 +1625,12 @@
       syncHeaderTogglesUI();
       el.chkSentenceBoundary.checked = s.respectSentenceBoundaries !== false;
 
+      if (currSnap.isDrillDoc) {
+        applyEditorTextToController(true);
+      }
+
       const cleanEditorText = ChunkEngine.sanitizeInputText(el.sentenceInput.value);
-      const matched = store
-        .getState()
-        .passages.find(
-          (p) => (activePassageId && p.id === activePassageId) || p.text === cleanEditorText
-        );
+      const matched = store.getState().passages.find((p) => p.text === cleanEditorText);
       activePassageId = matched ? matched.id : null;
 
       controller.updateConfig({
@@ -1621,6 +1670,10 @@
         }
         el.inputImportJson.value = "";
       };
+      reader.onerror = () => {
+        showToast("가져오기 실패: 파일을 읽을 수 없습니다.");
+        el.inputImportJson.value = "";
+      };
       reader.readAsText(file);
     });
 
@@ -1646,15 +1699,24 @@
       syncHeaderTogglesUI();
     });
 
-    function openShortcutsModal() {
+    function openShortcutsModal(triggerEl = el.btnShortcutsOpen) {
       const st = controller.getSnapshot().status;
       if (st === "playing" || st === "step_transition") {
         controller.pause();
       }
+      clearClozeAutoAdvance(true);
       cancelSpeech();
+      if (!isShortcutsModalOpen()) {
+        modalReturnFocusEl =
+          triggerEl && typeof triggerEl.focus === "function"
+            ? triggerEl
+            : el.btnShortcutsOpen;
+      }
       el.shortcutsModal.classList.remove("hidden");
+      el.shortcutsModal.setAttribute("aria-hidden", "false");
       if (el.appShell) {
         el.appShell.inert = true;
+        el.appShell.setAttribute("aria-hidden", "true");
       }
       try {
         el.btnShortcutsClose.focus({ preventScroll: true });
@@ -1663,16 +1725,23 @@
 
     function closeShortcutsModal() {
       el.shortcutsModal.classList.add("hidden");
+      el.shortcutsModal.setAttribute("aria-hidden", "true");
       if (el.appShell) {
         el.appShell.inert = false;
+        el.appShell.removeAttribute("aria-hidden");
       }
+      const targetFocus =
+        modalReturnFocusEl && document.contains(modalReturnFocusEl)
+          ? modalReturnFocusEl
+          : el.btnShortcutsOpen;
+      modalReturnFocusEl = null;
       try {
-        el.btnShortcutsOpen.focus({ preventScroll: true });
+        targetFocus.focus({ preventScroll: true });
       } catch (_) {}
     }
 
     el.btnShortcutsOpen.addEventListener("click", () => {
-      openShortcutsModal();
+      openShortcutsModal(el.btnShortcutsOpen);
     });
 
     el.btnShortcutsClose.addEventListener("click", () => {
@@ -1814,6 +1883,7 @@
       if (st === "playing" || st === "step_transition") {
         controller.pause();
       }
+      clearClozeAutoAdvance(true);
       cancelSpeech();
     });
 

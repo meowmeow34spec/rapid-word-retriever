@@ -143,6 +143,7 @@
 
     let rawText = "";
     let isDrillDoc = false;
+    let drillCustomGrouping = false;
     let parsedDoc = ChunkEngine.buildChunks("", {
       chunkSize: config.chunkSize,
       respectSentenceBoundaries: config.respectSentenceBoundaries
@@ -511,6 +512,7 @@
     function setText(newText, resetOptions = {}) {
       cancelTimer();
       isDrillDoc = false;
+      drillCustomGrouping = false;
       rawText = typeof newText === "string" ? newText : "";
       if (resetOptions.chunkSize !== undefined) {
         config.chunkSize = ChunkEngine.clampChunkSize(resetOptions.chunkSize);
@@ -550,6 +552,7 @@
         ? weakChunkTexts.map((t) => ChunkEngine.sanitizeInputText(t)).filter(Boolean)
         : [];
       isDrillDoc = true;
+      drillCustomGrouping = true;
       rawText = list.join("\n");
       parsedDoc = ChunkEngine.buildDrillChunks(list, config.chunkSize);
 
@@ -570,6 +573,7 @@
       subPhase = computeIdleSubPhase();
 
       if (autoStart && parsedDoc.totalChunks > 0) {
+        emit("weak_drill_started");
         scheduleCurrentChunkPlayback(false);
         return getSnapshot("weak_drill_started");
       }
@@ -608,6 +612,7 @@
         lastClozeFeedback = null;
         sessionMetrics = createFreshMetrics();
         rebuildClozeTargets();
+        emit("restart");
         scheduleCurrentChunkPlayback(false);
         return getSnapshot("restart");
       }
@@ -673,20 +678,127 @@
 
     function remapRevengeQueueAfterRechunk(pendingBefore, keepRevengePhase) {
       const remapped = [];
+      const seenIndices = new Set();
       for (const oldChunk of pendingBefore) {
-        if (parsedDoc.totalChunks === 0) break;
-        const mappedIdx = ChunkEngine.findChunkIndexForWord(
-          parsedDoc.chunks,
-          oldChunk ? oldChunk.startWordIndex : 0
-        );
-        const mappedChunk = parsedDoc.chunks[mappedIdx];
-        if (mappedChunk && !remapped.some((c) => c.chunkIndex === mappedChunk.chunkIndex)) {
-          remapped.push(mappedChunk);
+        if (parsedDoc.totalChunks === 0 || !oldChunk) continue;
+        const startW = Math.max(0, Number(oldChunk.startWordIndex) || 0);
+        const endW = Math.max(startW, Number(oldChunk.endWordIndex ?? startW));
+        for (const cand of parsedDoc.chunks) {
+          if (cand.endWordIndex < startW) continue;
+          if (cand.startWordIndex > endW) break;
+          if (!seenIndices.has(cand.chunkIndex)) {
+            seenIndices.add(cand.chunkIndex);
+            remapped.push(cand);
+          }
         }
       }
       revengeQueue = remapped;
       revengeCursor = 0;
       inRevengePhase = Boolean(keepRevengePhase && remapped.length > 0 && getEffectiveSubMode() === "cloze");
+    }
+
+    function rechunkAndRestoreState(rebuildDocFn, eventName) {
+      const prevStatus = status;
+      const wasInRevenge = inRevengePhase;
+      const pendingRevengeBefore = getUnresolvedRevengeChunks();
+      const mainChunkBefore = parsedDoc.chunks[currentIndex] || null;
+      const activeChunkBefore = getCurrentChunk() || mainChunkBefore;
+      const mainAnchorWordIndex = mainChunkBefore ? mainChunkBefore.startWordIndex : 0;
+      const activeAnchorWordIndex = activeChunkBefore ? activeChunkBefore.startWordIndex : 0;
+      const activeEndWordIndex = activeChunkBefore
+        ? activeChunkBefore.endWordIndex
+        : activeAnchorWordIndex;
+
+      cancelTimer();
+      rebuildDocFn();
+
+      if (prevStatus === "completed") {
+        currentIndex = 0;
+        auto4StepIndex = 0;
+        inRevengePhase = false;
+        revengeQueue = [];
+        revengeCursor = 0;
+        hintLevel = 0;
+        lastClozeFeedback = null;
+        remainingPhaseMs = 0;
+        remainingRevealAfterCueMs = 0;
+        rebuildClozeTargets();
+        status = "idle";
+        subPhase = computeIdleSubPhase();
+        return emit(eventName);
+      }
+
+      const anchorForMain = wasInRevenge ? mainAnchorWordIndex : activeAnchorWordIndex;
+      currentIndex = ChunkEngine.findChunkIndexForWord(parsedDoc.chunks, anchorForMain);
+      remapRevengeQueueAfterRechunk(pendingRevengeBefore, wasInRevenge);
+      remainingPhaseMs = 0;
+      remainingRevealAfterCueMs = 0;
+      lastClozeFeedback = null;
+      rebuildClozeTargets();
+
+      // Prevent answer leak if user switches chunking while actively prompted or rating a Cloze blank
+      if (
+        (prevStatus === "cloze_prompt" || prevStatus === "cloze_rate") &&
+        getEffectiveSubMode() === "cloze" &&
+        parsedDoc.totalChunks > 0
+      ) {
+        if (!inRevengePhase) {
+          clozeTargetSet.add(currentIndex);
+          sessionMetrics.clozeTotal = clozeTargetSet.size;
+        }
+        enterClozePromptForCurrentChunk();
+        return getSnapshot(eventName);
+      }
+
+      if (prevStatus === "cloze_feedback" && parsedDoc.totalChunks > 0) {
+        if (wasInRevenge) {
+          if (inRevengePhase && revengeQueue.length > 0) {
+            enterClozePromptForCurrentChunk();
+            return getSnapshot(eventName);
+          }
+          if (mode === "auto4" && auto4StepIndex + 1 < AUTO4_STEPS.length) {
+            advanceToNextAuto4Step();
+            return getSnapshot(eventName);
+          }
+          status = "completed";
+          subPhase = "reveal";
+          return emit("completed");
+        }
+
+        const nextWordIndex = activeEndWordIndex + 1;
+        if (nextWordIndex < parsedDoc.totalWords) {
+          currentIndex = ChunkEngine.findChunkIndexForWord(parsedDoc.chunks, nextWordIndex);
+          scheduleCurrentChunkPlayback(false);
+          return getSnapshot(eventName);
+        }
+        if (getEffectiveSubMode() === "cloze" && revengeQueue.length > 0) {
+          inRevengePhase = true;
+          revengeCursor = 0;
+          enterClozePromptForCurrentChunk();
+          return getSnapshot(eventName);
+        }
+        if (mode === "auto4" && auto4StepIndex + 1 < AUTO4_STEPS.length) {
+          advanceToNextAuto4Step();
+          return getSnapshot(eventName);
+        }
+        status = "completed";
+        subPhase = "reveal";
+        return emit("completed");
+      }
+
+      if (
+        (prevStatus === "playing" || prevStatus === "step_transition") &&
+        parsedDoc.totalChunks > 0
+      ) {
+        scheduleCurrentChunkPlayback(false);
+        return getSnapshot(eventName);
+      }
+
+      if (status !== "idle") {
+        status = "paused";
+      }
+      subPhase = computeIdleSubPhase();
+      return emit(eventName);
     }
 
     function seekToChunk(index) {
@@ -789,51 +901,18 @@
      */
     function setChunkSize(newSize) {
       const clamped = ChunkEngine.clampChunkSize(newSize);
-      if (!isDrillDoc && clamped === config.chunkSize && parsedDoc.chunkSize === clamped) {
+      if (!drillCustomGrouping && clamped === config.chunkSize && parsedDoc.chunkSize === clamped) {
         return getSnapshot("noop");
       }
 
-      const wasActivePlayback = status === "playing" || status === "step_transition";
-      const wasInClozePrompt = status === "cloze_prompt";
-      const wasClozeRateOrFeedback = status === "cloze_rate" || status === "cloze_feedback";
-      const wasInRevenge = inRevengePhase;
-      const pendingRevengeBefore = getUnresolvedRevengeChunks();
-      const anchorChunk = getCurrentChunk() || parsedDoc.chunks[currentIndex];
-      const anchorWordIndex = anchorChunk ? anchorChunk.startWordIndex : 0;
-
-      cancelTimer();
-      isDrillDoc = false;
-      config.chunkSize = clamped;
-      parsedDoc = ChunkEngine.buildChunks(rawText, {
-        chunkSize: config.chunkSize,
-        respectSentenceBoundaries: config.respectSentenceBoundaries
-      });
-
-      currentIndex = ChunkEngine.findChunkIndexForWord(parsedDoc.chunks, anchorWordIndex);
-      remapRevengeQueueAfterRechunk(pendingRevengeBefore, wasInRevenge);
-      remainingPhaseMs = 0;
-      remainingRevealAfterCueMs = 0;
-      lastClozeFeedback = null;
-      rebuildClozeTargets();
-
-      // Prevent answer leak if user switches 1/2/3-word chunk size while actively prompted on a Cloze blank
-      if (wasInClozePrompt && getEffectiveSubMode() === "cloze" && parsedDoc.totalChunks > 0) {
-        clozeTargetSet.add(currentIndex);
-        sessionMetrics.clozeTotal = clozeTargetSet.size;
-        enterClozePromptForCurrentChunk();
-        return getSnapshot("chunk_size_changed");
-      }
-
-      if ((wasActivePlayback || wasClozeRateOrFeedback) && parsedDoc.totalChunks > 0) {
-        scheduleCurrentChunkPlayback(false);
-        return getSnapshot("chunk_size_changed");
-      }
-
-      if (status !== "idle") {
-        status = "paused";
-      }
-      subPhase = computeIdleSubPhase();
-      return emit("chunk_size_changed");
+      return rechunkAndRestoreState(() => {
+        drillCustomGrouping = false;
+        config.chunkSize = clamped;
+        parsedDoc = ChunkEngine.buildChunks(rawText, {
+          chunkSize: config.chunkSize,
+          respectSentenceBoundaries: isDrillDoc ? true : config.respectSentenceBoundaries
+        });
+      }, "chunk_size_changed");
     }
 
     function setSpeedMs(newMsPerWord) {
@@ -901,34 +980,16 @@
       }
 
       if (needsRechunk) {
-        const wasInRevenge = inRevengePhase;
-        const pendingRevengeBefore = getUnresolvedRevengeChunks();
-        const anchorChunk = getCurrentChunk() || parsedDoc.chunks[currentIndex];
-        const anchorWordIndex = anchorChunk ? anchorChunk.startWordIndex : 0;
-        cancelTimer();
-        config.respectSentenceBoundaries = Boolean(patch.respectSentenceBoundaries);
-        parsedDoc = ChunkEngine.buildChunks(rawText, {
-          chunkSize: config.chunkSize,
-          respectSentenceBoundaries: config.respectSentenceBoundaries
-        });
-        currentIndex = ChunkEngine.findChunkIndexForWord(parsedDoc.chunks, anchorWordIndex);
-        remapRevengeQueueAfterRechunk(pendingRevengeBefore, wasInRevenge);
-        rebuildClozeTargets();
-
-        if (wasInClozePrompt && getEffectiveSubMode() === "cloze" && parsedDoc.totalChunks > 0) {
-          clozeTargetSet.add(currentIndex);
-          sessionMetrics.clozeTotal = clozeTargetSet.size;
-          enterClozePromptForCurrentChunk();
-          return getSnapshot("config_updated");
-        }
-
-        if (wasStepTransition && parsedDoc.totalChunks > 0) {
-          scheduleCurrentChunkPlayback(false);
-          return getSnapshot("config_updated");
-        }
+        return rechunkAndRestoreState(() => {
+          config.respectSentenceBoundaries = Boolean(patch.respectSentenceBoundaries);
+          parsedDoc = ChunkEngine.buildChunks(rawText, {
+            chunkSize: config.chunkSize,
+            respectSentenceBoundaries: config.respectSentenceBoundaries
+          });
+        }, "config_updated");
       }
 
-      if (wasInClozePrompt && getEffectiveSubMode() === "cloze") {
+      if (wasInClozePrompt && getEffectiveSubMode() === "cloze" && !inRevengePhase) {
         clozeTargetSet.add(currentIndex);
         sessionMetrics.clozeTotal = clozeTargetSet.size;
       }
@@ -952,6 +1013,7 @@
       cancelTimer();
       if (isDrillDoc && valid !== "cloze") {
         isDrillDoc = false;
+        drillCustomGrouping = false;
         parsedDoc = ChunkEngine.buildChunks(rawText, {
           chunkSize: config.chunkSize,
           respectSentenceBoundaries: config.respectSentenceBoundaries
@@ -974,6 +1036,7 @@
       subPhase = computeIdleSubPhase();
 
       if (autoStart && parsedDoc.totalChunks > 0) {
+        emit("mode_started");
         scheduleCurrentChunkPlayback(false);
         return getSnapshot("mode_started");
       }

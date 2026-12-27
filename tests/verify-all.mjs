@@ -504,6 +504,29 @@ async function runSuite3MemorySystem() {
     "BACKUP-STATS-SETTINGS-PERSIST",
     "백업 복원 시 stats(fastestLatencyMs/avgLatencyMs/세션·회상 카운터) 및 settings 영속 복원 · 배열/null 방어 검증"
   );
+
+  // Guard against arbitrary non-backup JSON objects (e.g. package.json / {}) wiping vault + Infinity stats defense
+  const unrelatedImport = destStore.importBackupJson('{"name":"unrelated-package","version":"1.0.0"}');
+  const emptyObjImport = destStore.importBackupJson("{}");
+  const vaultIntactAfterReject =
+    destStore.getState().stats.fastestLatencyMs === 342 &&
+    destStore.getState().settings.chunkSize === 3;
+  const infStore = MemorySystem.createMemoryStore({ getItem: () => null, setItem: () => {} });
+  const infImport = infStore.importBackupJson(
+    '{"stats":{"totalSessions":1e309,"fastestLatencyMs":1e309,"avgLatencyMs":-50},"settings":{"msPerWord":1e309}}'
+  );
+  assert(
+    unrelatedImport.ok === false &&
+      emptyObjImport.ok === false &&
+      vaultIntactAfterReject &&
+      infImport.ok === true &&
+      infStore.getState().stats.totalSessions === 0 &&
+      infStore.getState().stats.fastestLatencyMs === null &&
+      infStore.getState().stats.avgLatencyMs === null &&
+      infStore.getState().settings.msPerWord === 250,
+    "BACKUP-NONSCHEMA-INFINITY-GUARD",
+    "비백업 JSON 객체(package.json/{}) 오가져오기 시 데이터 증발 원천 차단 및 Infinity/음수 통계 방어 확인"
+  );
 }
 
 /* ==========================================================================
@@ -851,6 +874,84 @@ async function runSuite4PlaybackController() {
       finalCompleted.status === "completed",
     "REVENGE-SEEK-PRESERVE",
     "리벤지 도중 seekToChunk로 본문 이동 후 재진행 시 미해결 리벤지 청크('셋') 보존 및 재출제 후 정상 완료"
+  );
+
+  // Regression: setChunkSize / updateConfig(respectSentenceBoundaries) during inRevengePhase cloze_feedback
+  ctrl.setText("하나 둘 셋. 넷 다섯 여섯.");
+  ctrl.setChunkSize(2);
+  ctrl.updateConfig({ clozeDensity: 1.0, respectSentenceBoundaries: true });
+  ctrl.setMode("cloze", true);
+  ctrl.submitTypedRecall("오답"); // Miss "하나 둘"
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("셋.");
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("오답"); // Miss "넷 다섯"
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("여섯.");
+  ctrl.confirmClozeContinue(); // Enters revenge with ["하나 둘", "넷 다섯"]
+  ctrl.submitTypedRecall("하나 둘"); // Now in cloze_feedback on 1st revenge item; "넷 다섯" still unresolved
+  const afterBoundaryInFeedback = ctrl.updateConfig({ respectSentenceBoundaries: false });
+  // Resolve all remaining remapped revenge chunks, then test setChunkSize during final revenge cloze_feedback!
+  while (
+    ctrl.getSnapshot().inRevengePhase &&
+    ctrl.getSnapshot().revengeRemaining > 1 &&
+    ctrl.getSnapshot().status === "cloze_prompt"
+  ) {
+    ctrl.submitTypedRecall(ctrl.getSnapshot().currentChunk.text);
+    ctrl.confirmClozeContinue();
+  }
+  ctrl.submitTypedRecall(ctrl.getSnapshot().currentChunk.text); // Final revenge item in cloze_feedback
+  const completedOnFeedbackResize = ctrl.setChunkSize(1);
+  assert(
+    afterBoundaryInFeedback.inRevengePhase === true &&
+      afterBoundaryInFeedback.status === "cloze_prompt" &&
+      afterBoundaryInFeedback.revengeRemaining >= 1 &&
+      completedOnFeedbackResize.status === "completed" &&
+      completedOnFeedbackResize.inRevengePhase === false,
+    "REVENGE-RECHUNK-FEEDBACK-COMPLETE",
+    "리벤지 피드백(cloze_feedback) 중 문장경계/단어수 변경 시 잔여 오답 누락 및 본문 0번 역주행 없이 정확 전환"
+  );
+
+  // Regression: Revenge queue upsizing (2 missed 1-word -> 1 3-word) & downsizing (1 missed 3-word -> 3 1-word)
+  ctrl.updateConfig({ respectSentenceBoundaries: true, clozeDensity: 1.0 });
+  ctrl.setChunkSize(1);
+  ctrl.setText("하나 둘 셋 넷 다섯 여섯");
+  ctrl.setMode("cloze", true);
+  ctrl.submitTypedRecall("오답"); // Miss word 0 ("하나")
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("둘");
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("오답"); // Miss word 2 ("셋")
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("넷");
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("다섯");
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("여섯");
+  ctrl.confirmClozeContinue(); // Revenge has ["하나", "셋"] (words 0 and 2)
+  const upsizedTo3 = ctrl.setChunkSize(3); // Collapses words 0 & 2 into single 3-word chunk "하나 둘 셋"
+  ctrl.submitTypedRecall("하나 둘 셋");
+  const upsizedDone = ctrl.confirmClozeContinue();
+
+  ctrl.setChunkSize(3);
+  ctrl.setText("해마는 이를 핵심 정보로 분류한다");
+  ctrl.setMode("cloze", true);
+  ctrl.submitTypedRecall("해마는 이를 오답"); // Miss 3-word chunk (words 0..2)
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("정보로 분류한다");
+  ctrl.confirmClozeContinue();
+  const downsizedTo1 = ctrl.setChunkSize(1); // Must keep all 3 words ("해마는", "이를", "핵심")!
+  assert(
+    upsizedTo3.inRevengePhase === true &&
+      upsizedTo3.revengeRemaining === 1 &&
+      upsizedTo3.revengeTotal === 1 &&
+      upsizedTo3.currentChunk.text === "하나 둘 셋" &&
+      upsizedDone.status === "completed" &&
+      downsizedTo1.inRevengePhase === true &&
+      downsizedTo1.revengeRemaining === 3 &&
+      downsizedTo1.currentChunk.text === "해마는",
+    "REVENGE-UPSIZE-DOWNSIZE-REMAP",
+    "리벤지 중 1->3단어 병합(2개 오답->1묶음 완주) 및 3->1단어 분할(3단어 전수 보존) 양방향 리매핑 검증"
   );
 
   ctrl.destroy();
@@ -1775,6 +1876,185 @@ async function runSuite5BrowserE2E() {
       ttsRevengeBackupE2E.backupUiSynced,
       "E2E-BACKUP-SETTINGS-STATS-SYNC",
       "JSON 백업 가져오기 시 최고 반응속도(342ms)·세션 통계 및 테마·3단어·180ms·고정배분·토글 UI/컨트롤러 완전 동기화 검증"
+    );
+
+    // 5c) Deep Reviewer Hardening E2E:
+    //     - Vault passage load -> seek/pause -> #btn-play-pause resume preserves currentIndex
+    //     - Weak-Chunk Drill #btn-restart preserves isDrillDoc/3-word grouping & #menu-chunk-1 keeps 100% Cloze targets
+    //     - Opening #shortcuts-modal during 550ms cloze_feedback auto-advance blocks background playback/TTS
+    //     - seekToChunk during 550ms inRevengePhase feedback window + 3-word collapse UI counter "리벤지 1 / 1"
+    //     - Consecutive completed sessions via #btn-complete-nextmode record SRS reviews every session
+    const reviewerHardeningE2E = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise((r) => setTimeout(r, ms));
+      const { store, controller } = window.__NeuroRetrieverApp;
+
+      // A) Vault load -> seek to chunk 2 -> click #btn-play-pause ("▶ 이어서 인출") must resume from chunk 2!
+      const ta = document.getElementById("sentence-input");
+      document.getElementById("menu-chunk-1").click();
+      document.getElementById("chk-sentence-boundary").checked = true;
+      document.getElementById("chk-sentence-boundary").dispatchEvent(new Event("change", { bubbles: true }));
+      ta.value = "보관함 첫째 둘째 셋째 넷째 다섯째";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("passage-title-input").value = "보관함이어서인출검증";
+      document.getElementById("btn-save-passage").click();
+      document.querySelector("#starter-presets-row .chip-btn").click(); // Switch editor away first
+      const loadRsvpBtn = document.querySelector("#saved-passages-list .passage-actions button");
+      loadRsvpBtn.click();
+      controller.pause();
+      controller.seekToChunk(2);
+      document.getElementById("btn-play-pause").click();
+      const resumedVaultAt2 = controller.getSnapshot().currentIndex === 2 && controller.getSnapshot().status === "playing";
+      controller.pause();
+
+      // B) Weak-Chunk Drill #btn-restart preserves 3-word drill & #menu-chunk-1 keeps 100% (6/6) cloze targets!
+      document.getElementById("menu-chunk-1").click();
+      document.querySelector('[data-cloze-density="0.4"]').click();
+      store.registerWeakChunk("넷째 다섯째 여섯째", { chunkSize: 3, pinned: true });
+      store.registerWeakChunk("첫째 둘째 셋째", { chunkSize: 3, pinned: true });
+      document.getElementById("btn-drill-weak").click();
+      document.getElementById("btn-restart").click();
+      const snapRestartDrill = controller.getSnapshot();
+      const drillRestartIntact =
+        snapRestartDrill.isDrillDoc === true &&
+        snapRestartDrill.totalChunks === 2 &&
+        snapRestartDrill.clozeTargetIndices.length === 2;
+
+      document.getElementById("btn-drill-weak").click();
+      document.getElementById("menu-chunk-1").click();
+      const snapDrill1Word = controller.getSnapshot();
+      const drill1WordAllTargets =
+        snapDrill1Word.isDrillDoc === true &&
+        snapDrill1Word.totalChunks === 6 &&
+        snapDrill1Word.clozeTargetIndices.length === 6;
+      for (const w of [...store.getState().weakChunks]) {
+        store.removeWeakChunk(w.id);
+      }
+
+      // C) Opening #shortcuts-modal during 550ms cloze_feedback auto-advance window blocks background play & TTS
+      let spokenBehindOpenModal = 0;
+      Object.defineProperty(window, "speechSynthesis", {
+        configurable: true,
+        get: () => ({
+          cancel() {},
+          speak() {
+            if (!document.getElementById("shortcuts-modal").classList.contains("hidden")) {
+              spokenBehindOpenModal += 1;
+            }
+          }
+        })
+      });
+      const ttsBtn = document.getElementById("btn-tts-toggle");
+      if (ttsBtn.getAttribute("aria-pressed") !== "true") ttsBtn.click();
+
+      ta.value = "짧은 빈칸정답단어수길게 이어지는맥락 하나더맥락";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("menu-chunk-1").click();
+      document.getElementById("mode-tab-cloze").click();
+      document.querySelector('[data-cloze-density="0.4"]').click();
+      const msInput = document.getElementById("speed-ms-input");
+      msInput.value = "250";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+      document.getElementById("btn-play-pause").click();
+      for (let i = 0; i < 20; i++) {
+        if (controller.getSnapshot().status === "cloze_prompt") break;
+        await sleepDom(60);
+      }
+      const ansInput = document.getElementById("cloze-answer-input");
+      ansInput.value = controller.getSnapshot().currentChunk.text;
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await sleepDom(90);
+      document.getElementById("btn-shortcuts-open").click();
+      await sleepDom(560);
+      const modalBlockedAutoAdvance =
+        controller.getSnapshot().status === "cloze_feedback" &&
+        spokenBehindOpenModal === 0 &&
+        !document.getElementById("btn-cloze-continue").classList.contains("hidden");
+      document.getElementById("btn-shortcuts-close").click();
+      ttsBtn.click();
+
+      // D) seekToChunk during 550ms inRevengePhase feedback window + 3-word collapse UI counter "리벤지 1 / 1"
+      ta.value = "하나 둘 셋";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("menu-chunk-1").click();
+      document.getElementById("mode-tab-cloze").click();
+      document.querySelector('[data-cloze-density="1"]').click();
+      document.getElementById("btn-play-pause").click();
+      ansInput.value = "오답"; // Miss "하나"
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      document.getElementById("btn-cloze-continue").click();
+      ansInput.value = "오답"; // Miss "둘"
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      document.getElementById("btn-cloze-continue").click();
+      ansInput.value = "오답"; // Miss "셋"
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      document.getElementById("btn-cloze-continue").click();
+      // Now in inRevengePhase with ["하나", "둘", "셋"]. Solve "하나" and seekToChunk(2) inside 550ms window!
+      ansInput.value = "하나";
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await sleepDom(90);
+      document.querySelectorAll(".preview-chunk-chip")[2].click(); // Seek to "셋" during 550ms window!
+      await sleepDom(560); // Old 550ms timer must no-op; still on "셋" with ["둘", "셋"] in revengeQueue!
+      ansInput.value = "셋";
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await sleepDom(620); // Re-enters revenge with ["둘", "셋"]!
+      document.getElementById("menu-chunk-3").click(); // Collapses ["둘", "셋"] into 1 3-word chunk "하나 둘 셋"
+      const revengeCollapseCounterOk =
+        controller.getSnapshot().inRevengePhase === true &&
+        controller.getSnapshot().revengeRemaining === 1 &&
+        document.getElementById("stage-chunk-counter").textContent.trim() === "리벤지 1 / 1";
+
+      // E) Consecutive completed sessions via #btn-complete-nextmode record SRS reviews on BOTH sessions
+      ta.value = "연속모드검증";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("menu-chunk-1").click();
+      document.getElementById("passage-title-input").value = "연속세션SRS검증";
+      document.getElementById("btn-save-passage").click();
+      msInput.value = "40";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+      document.getElementById("mode-tab-cloze").click();
+      document.getElementById("btn-play-pause").click();
+      ansInput.value = "연속모드검증";
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await sleepDom(620);
+      const rev1 = store.getState().passages.find((p) => p.title === "연속세션SRS검증")?.reviewCount || 0;
+      document.getElementById("btn-complete-nextmode").click(); // Runs full auto4 session
+      for (let i = 0; i < 60; i++) {
+        const st = controller.getSnapshot().status;
+        if (st === "completed") break;
+        if (st === "cloze_prompt") {
+          ansInput.value = "연속모드검증";
+          document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        }
+        await sleepDom(80);
+      }
+      const rev2 = store.getState().passages.find((p) => p.title === "연속세션SRS검증")?.reviewCount || 0;
+
+      return {
+        resumedVaultAt2,
+        drillRestartIntact,
+        drill1WordAllTargets,
+        modalBlockedAutoAdvance,
+        revengeCollapseCounterOk,
+        consecutiveSrsOk: rev1 === 1 && rev2 === 2
+      };
+    })()`);
+
+    assert(
+      reviewerHardeningE2E.resumedVaultAt2 &&
+        reviewerHardeningE2E.drillRestartIntact &&
+        reviewerHardeningE2E.drill1WordAllTargets,
+      "E2E-VAULT-RESUME-DRILL-TARGETS",
+      "보관함 문장 일시정지 후 이어서 인출 위치 보존 · 취약 드릴 재시작 보존 및 1단어 전환 시 100%(6/6) 빈칸 출제 검증",
+      JSON.stringify(reviewerHardeningE2E)
+    );
+
+    assert(
+      reviewerHardeningE2E.modalBlockedAutoAdvance &&
+        reviewerHardeningE2E.revengeCollapseCounterOk &&
+        reviewerHardeningE2E.consecutiveSrsOk,
+      "E2E-MODAL-FEEDBACK-TIMER-SRS",
+      "550ms 피드백 타이머 중 모달 열림 배경재생/TTS 차단 · 리벤지 3단어 병합(리벤지 1 / 1) · 연속 세션 SRS 승급 검증",
+      JSON.stringify(reviewerHardeningE2E)
     );
 
     // 6) XSS Injection Defense + Long Unbroken Token + Dark/Light Theme + 360x640 Mobile Zero-Overflow
