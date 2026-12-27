@@ -1,0 +1,1072 @@
+#!/usr/bin/env node
+/**
+ * 빠른 단어 인출기 (NeuroRetriever) — Comprehensive Unit, Edge-Case & Headless Browser E2E Verification Suite
+ *
+ * Suites:
+ *  1. Static Assets, JS Syntax (`node --check`), Zero External CDN Audit
+ *  2. ChunkEngine Unit & Adversarial Edge-Case Tests (1/2/3-word chunking, Korean Chosung, Punctuation, Emoji, Perf)
+ *  3. MemorySystem Unit & Resilience Tests (Cloze selector, Hypercorrection diff, SRS Stage 0~4, Storage fallback)
+ *  4. PlaybackController Deterministic Timing & State Machine Tests (FakeClock RSVP, Cued 2-phase, Hot-swap, Revenge, Auto-4)
+ *  5. Real Headless Chromium/Edge E2E via CDP (`file://` & `http://`, 1/2/3 Menu UI, Custom Speed, LTM Vault, XSS, 360x640 Mobile)
+ */
+
+import fs from "node:fs";
+import os from "node:os";
+import net from "node:net";
+import http from "node:http";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, "..");
+
+const REQUIRED_FILES = [
+  "index.html",
+  "src/css/styles.css",
+  "src/js/chunk-engine.js",
+  "src/js/memory-system.js",
+  "src/js/playback-controller.js",
+  "src/js/app-ui.js"
+];
+
+let passed = 0;
+let failed = 0;
+const failureLog = [];
+
+function assert(cond, suite, msg, detail = "") {
+  if (cond) {
+    passed += 1;
+    console.log(`  ✅ [${suite}] ${msg}`);
+    return true;
+  } else {
+    failed += 1;
+    const full = detail ? `${msg} (${detail})` : msg;
+    failureLog.push(`[${suite}] ${full}`);
+    console.error(`  ❌ [${suite}] ${full}`);
+    return false;
+  }
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/* ==========================================================================
+   SUITE 1: Static Files, JS Syntax, Offline / Zero-CDN Audit
+   ========================================================================== */
+async function runSuite1Static() {
+  console.log("\n======================================================================");
+  console.log("🔍 SUITE 1: 파일 무결성 · JS 문법(node --check) · Zero-CDN 검증");
+  console.log("======================================================================");
+
+  const missing = REQUIRED_FILES.filter((rel) => !fs.existsSync(path.join(ROOT_DIR, rel)));
+  assert(
+    missing.length === 0,
+    "STATIC",
+    `필수 파일 ${REQUIRED_FILES.length}개 존재 확인`,
+    missing.join(", ")
+  );
+
+  for (const rel of [
+    "src/js/chunk-engine.js",
+    "src/js/memory-system.js",
+    "src/js/playback-controller.js",
+    "src/js/app-ui.js",
+    "tests/verify-all.mjs"
+  ]) {
+    const fullPath = path.join(ROOT_DIR, rel);
+    if (!fs.existsSync(fullPath)) continue;
+    const res = spawnSync(process.execPath, ["--check", fullPath], { encoding: "utf8" });
+    assert(res.status === 0, "SYNTAX", `node --check 통과: ${rel}`, res.stderr || "");
+  }
+
+  const html = fs.readFileSync(path.join(ROOT_DIR, "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(ROOT_DIR, "src/css/styles.css"), "utf8");
+  const hasExternalUrl = /https?:\/\/(cdn|unpkg|jsdelivr|fonts\.googleapis|cdnjs)/i.test(html + css);
+  assert(!hasExternalUrl, "OFFLINE", "외부 CDN 의존성 0건 (100% 오프라인 및 file:// 독립 실행 가능)");
+}
+
+/* ==========================================================================
+   SUITE 2: ChunkEngine Unit & Adversarial Edge-Case Tests
+   ========================================================================== */
+async function runSuite2ChunkEngine() {
+  console.log("\n======================================================================");
+  console.log("🧩 SUITE 2: ChunkEngine 1·2·3단어 분해 · 문장 경계 · 초성 단서 · 엣지케이스");
+  console.log("======================================================================");
+
+  const ChunkEngine = require(path.join(ROOT_DIR, "src/js/chunk-engine.js"));
+
+  // 1, 2, 3 word chunking on 6-word sentence
+  const sample6 = "기억을 빠르게 인출하여 장기기억으로 단단히 고정한다.";
+  const c1 = ChunkEngine.buildChunks(sample6, { chunkSize: 1 });
+  const c2 = ChunkEngine.buildChunks(sample6, { chunkSize: 2 });
+  const c3 = ChunkEngine.buildChunks(sample6, { chunkSize: 3 });
+
+  assert(c1.totalWords === 6 && c1.totalChunks === 6, "CHUNK-1", "6단어 문장 -> 1단어 모드 = 6묶음");
+  assert(
+    c2.totalWords === 6 && c2.totalChunks === 3 && c2.chunks.every((c) => c.wordCount === 2),
+    "CHUNK-2",
+    "6단어 문장 -> 2단어 모드 = 3묶음 (각 2단어)"
+  );
+  assert(
+    c3.totalWords === 6 && c3.totalChunks === 2 && c3.chunks.every((c) => c.wordCount === 3),
+    "CHUNK-3",
+    "6단어 문장 -> 3단어 모드 = 2묶음 (각 3단어)"
+  );
+
+  // Sentence boundary protection ON vs OFF
+  const twoSents = "장기기억은 인출할수록 강해진다. 능동적 회상이 핵심이다."; // 3 words + 3 words
+  const protected2 = ChunkEngine.buildChunks(twoSents, {
+    chunkSize: 2,
+    respectSentenceBoundaries: true
+  });
+  const continuous2 = ChunkEngine.buildChunks(twoSents, {
+    chunkSize: 2,
+    respectSentenceBoundaries: false
+  });
+  assert(
+    protected2.totalChunks === 4 &&
+      protected2.chunks.map((c) => c.wordCount).join(",") === "2,1,2,1",
+    "BOUNDARY-ON",
+    "문장 경계 보호 ON: 3단어+3단어를 2단어로 묶을 때 문장끼리 섞이지 않음 (2,1,2,1)"
+  );
+  assert(
+    continuous2.totalChunks === 3 &&
+      continuous2.chunks.map((c) => c.wordCount).join(",") === "2,2,2",
+    "BOUNDARY-OFF",
+    "문장 경계 보호 OFF: 전체 텍스트 연속 2단어 청킹 (2,2,2)"
+  );
+
+  // Non-splitting decimals, dates, numbered lists, abbreviations
+  const tricky = "1. 반응속도는 0.75초였다. 2. Dr. Kim tested e.g. active recall.";
+  const sents = ChunkEngine.splitSentences(tricky);
+  assert(
+    sents.length === 2,
+    "SENT-SPLIT",
+    "번호 매기기(1. / 2.) · 소수점(0.75) · 영문 약어(Dr. / e.g.) 오분할 방지",
+    `실제 분할 수: ${sents.length} -> ${JSON.stringify(sents)}`
+  );
+
+  // Orphan punctuation merging
+  const spacedPunct = "기억 , 인출 — 정말 ( 빠른 ) 훈련 !";
+  const mergedDoc = ChunkEngine.buildChunks(spacedPunct, { chunkSize: 1 });
+  assert(
+    mergedDoc.totalChunks === 5 &&
+      mergedDoc.chunks.every((c) => /[\p{L}\p{N}]/u.test(c.text)),
+    "ORPHAN-PUNCT",
+    "고립 문장부호(, — ( ) !)가 단독 1단어 청크로 노출되지 않고 인접 단어에 안전 병합됨",
+    JSON.stringify(mergedDoc.chunks.map((c) => c.text))
+  );
+
+  // Empty, whitespace, zero-width, punctuation-only inputs
+  for (const bad of ["", "   \n\r\t  ", "\uFEFF\u200B\u200C", "!!! ... --- ???", null, undefined]) {
+    const emptyRes = ChunkEngine.buildChunks(bad, { chunkSize: 2 });
+    assert(
+      emptyRes.totalWords === 0 && emptyRes.totalChunks === 0,
+      "EMPTY-GUARD",
+      `비단어 입력 안전 방어 (${JSON.stringify(bad)})`
+    );
+  }
+
+  // Single-word input in 3-word mode
+  const singleRes = ChunkEngine.buildChunks("초고속", { chunkSize: 3 });
+  assert(
+    singleRes.totalChunks === 1 && singleRes.chunks[0].wordCount === 1,
+    "SINGLE-WORD",
+    "1단어 문장에서 3단어 모드 선택 시 정상 1청크 반환"
+  );
+
+  // Invalid chunkSize clamping
+  assert(
+    ChunkEngine.clampChunkSize(0) === 1 &&
+      ChunkEngine.clampChunkSize(99) === 1 &&
+      ChunkEngine.clampChunkSize("2") === 2 &&
+      ChunkEngine.clampChunkSize(3) === 3,
+    "CLAMP-SIZE",
+    "비정상 chunkSize 입력 시 {1, 2, 3}으로 엄격 클램핑"
+  );
+
+  // Korean Chosung, 1-char Hangul, 1-char English, Multi-char English, Digits, Surrogate Emoji
+  const cueKor = ChunkEngine.generateWordCues("장기기억!");
+  assert(
+    cueKor.chosung === "ㅈㄱㄱㅇ!" && cueKor.firstChar === "장___!",
+    "CUE-KOR",
+    `한글 초성/첫글자 단서 정확성 (${cueKor.chosung} / ${cueKor.firstChar})`
+  );
+
+  const cue1Kor = ChunkEngine.generateWordCues("나");
+  const cue1Eng = ChunkEngine.generateWordCues("I");
+  const cueEng = ChunkEngine.generateWordCues("Retrieval,");
+  const cueNum = ChunkEngine.generateWordCues("2026년");
+  assert(
+    cue1Kor.chosung === "ㄴ" && cue1Kor.firstChar === "ㄴ" && cue1Eng.chosung === "_" && cue1Eng.firstChar === "_",
+    "CUE-1CHAR",
+    "1글자 단어('나', 'I') 정답 노출 누수 완벽 차단"
+  );
+  assert(
+    cueEng.chosung === "R________," && cueNum.chosung === "####ㄴ",
+    "CUE-MIX",
+    `영문·숫자 복합 단서 생성 (${cueEng.chosung} / ${cueNum.chosung})`
+  );
+
+  // Emoji surrogate pair integrity check
+  const emojiDoc = ChunkEngine.buildChunks("🧠기억력 🚀가속화", { chunkSize: 1 });
+  const hasBrokenSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+    JSON.stringify(emojiDoc)
+  );
+  assert(!hasBrokenSurrogate, "UNICODE-EMOJI", "이모지 서로게이트 페어 깨짐 0건");
+
+  // Word index remapping across 1 <-> 2 <-> 3 chunk switching
+  const idxIn3 = ChunkEngine.findChunkIndexForWord(c3.chunks, 4); // 5th word -> chunk index 1 in 3-word mode
+  assert(idxIn3 === 1, "REMAP-IDX", "1단어↔3단어 모드 전환 시 현재 단어 위치 정확 매핑");
+
+  // 6,000-word performance benchmark
+  const bigSentence = Array.from({ length: 1000 }, () => "기억을 빠르게 인출하여 장기기억으로 전환한다.").join(" ");
+  const t0 = performance.now();
+  const bigParsed = ChunkEngine.buildChunks(bigSentence, { chunkSize: 3 });
+  const elapsed = performance.now() - t0;
+  assert(
+    bigParsed.totalWords === 5000 && elapsed < 250,
+    "PERF",
+    `대용량 5,000단어 토크나이징 및 청킹 성능 (${elapsed.toFixed(1)}ms < 250ms)`
+  );
+}
+
+/* ==========================================================================
+   SUITE 3: MemorySystem Unit, SRS Forgetting Curve & Storage Resilience Tests
+   ========================================================================== */
+async function runSuite3MemorySystem() {
+  console.log("\n======================================================================");
+  console.log("🧠 SUITE 3: MemorySystem 빈칸 출제 · 오답 교정 · 망각곡선 SRS · 저장소 복원력");
+  console.log("======================================================================");
+
+  const ChunkEngine = require(path.join(ROOT_DIR, "src/js/chunk-engine.js"));
+  const MemorySystem = require(path.join(ROOT_DIR, "src/js/memory-system.js"));
+
+  // Cloze selector on 0, 1, and multi-chunk with priority pinned text
+  assert(
+    MemorySystem.selectClozeChunkIndices([]).length === 0 &&
+      MemorySystem.selectClozeChunkIndices([{ text: "단어", charCount: 2, wordCount: 1 }])[0] === 0,
+    "CLOZE-EDGE",
+    "0청크 및 1청크 입력에서 빈칸 타겟 선택 안전 동작"
+  );
+
+  const sampleDoc = ChunkEngine.buildChunks("첫째 둘째 셋째 넷째 다섯째 여섯째 일곱째 여덟째", {
+    chunkSize: 2
+  });
+  const clozeWithPin = MemorySystem.selectClozeChunkIndices(sampleDoc.chunks, {
+    density: 0.25,
+    priorityTexts: ["셋째 넷째"]
+  });
+  assert(
+    clozeWithPin.includes(1),
+    "CLOZE-PRIORITY",
+    "핀 고정된 취약 청크('셋째 넷째') 최우선 빈칸 출제 보장"
+  );
+
+  // Recall evaluation & Hypercorrection diff
+  const targetChunk = { text: "장기기억으로!" };
+  const okNoPunct = MemorySystem.evaluateRecallAttempt(targetChunk, "장기기억으로");
+  const missTypo = MemorySystem.evaluateRecallAttempt(targetChunk, "단기기억으로");
+  const okEngCase = MemorySystem.evaluateRecallAttempt({ text: "Active Recall." }, "active recall");
+
+  assert(
+    okNoPunct.isCorrect === true && okEngCase.isCorrect === true,
+    "EVAL-NORM",
+    "문장부호 생략 및 영문 대소문자 차이 허용 채점 정상"
+  );
+  assert(
+    missTypo.isCorrect === false &&
+      missTypo.diff[0].status === "wrong" &&
+      missTypo.diff[0].char === "장",
+    "EVAL-DIFF",
+    "오답 시 글자 단위 하이퍼코렉션 Diff 정확 추출"
+  );
+
+  // SRS progression & forgetting curve decay
+  const tNow = 1_700_000_000_000;
+  const s1 = MemorySystem.computeNextSrsState({ stage: 0 }, 3, 950, tNow);
+  const s2 = MemorySystem.computeNextSrsState(s1, 3, 820, s1.nextReviewAt);
+  const sFast = MemorySystem.computeNextSrsState({ stage: 0 }, 4, 650, tNow);
+  const sFail = MemorySystem.computeNextSrsState(s2, 1, 2800, s2.nextReviewAt);
+
+  assert(
+    s1.stage === 1 && s1.intervalMinutes === 10 && s2.stage === 2 && s2.intervalMinutes === 1440,
+    "SRS-PROGRESS",
+    "SRS 망각곡선 주기 승급 확인 (Stage 0 -> 10분 -> 1일)"
+  );
+  assert(
+    sFast.stage === 2 && sFail.stage === 0 && sFail.intervalMinutes === 2,
+    "SRS-FAST-AGAIN",
+    "즉각 인출(Grade 4) 고속 승급 및 미인출(Grade 1) 2분 후 즉시 재인출 리셋 확인"
+  );
+
+  const retAtReview = MemorySystem.estimateRetentionPercent(s2, s2.nextReviewAt);
+  assert(
+    retAtReview >= 82 && retAtReview <= 88,
+    "RETENTION-CURVE",
+    `망각곡선 복습 시점 기억 유지율 예측 정상 (${retAtReview}% ≈ 85%)`
+  );
+
+  // Corrupted storage & throwing storage resilience
+  const corruptedStorage = {
+    data: { [MemorySystem.STORAGE_KEY]: "{broken_json_payload!!!" },
+    getItem(k) {
+      return this.data[k] ?? null;
+    },
+    setItem(k, v) {
+      this.data[k] = v;
+    }
+  };
+  const recoveredStore = MemorySystem.createMemoryStore(corruptedStorage);
+  assert(
+    recoveredStore.getState().passages.length === 0,
+    "STORAGE-CORRUPT",
+    "손상된 localStorage JSON 발견 시 크래시 없이 초기 상태로 복구"
+  );
+
+  const blockedStorage = {
+    getItem() {
+      throw new Error("SecurityError: storage disabled");
+    },
+    setItem() {
+      throw new Error("QuotaExceededError");
+    }
+  };
+  const fallbackStore = MemorySystem.createMemoryStore(blockedStorage);
+  const savedP = fallbackStore.savePassage({
+    title: "테스트 문장",
+    text: "인출 연습이 장기기억을 만든다.",
+    preferredChunkSize: 2,
+    preferredMsPerWord: 200
+  });
+  fallbackStore.togglePinChunk("인출 연습이", { chunkSize: 2 });
+  const backupJson = fallbackStore.exportBackupJson();
+
+  assert(
+    Boolean(savedP) &&
+      fallbackStore.getState().passages.length === 1 &&
+      fallbackStore.isChunkPinned("인출 연습이"),
+    "STORAGE-BLOCKED",
+    "localStorage 차단 환경에서 인메모리 폴백으로 문장 저장·취약 핀 정상 작동"
+  );
+
+  // Weak chunk 3-streak graduation for unpinned chunks
+  fallbackStore.registerWeakChunk("장기기억을 만든다", { pinned: false });
+  fallbackStore.recordWeakChunkSuccess("장기기억을 만든다");
+  fallbackStore.recordWeakChunkSuccess("장기기억을 만든다");
+  const grad = fallbackStore.recordWeakChunkSuccess("장기기억을 만든다");
+  assert(
+    grad && grad.graduated === true,
+    "WEAK-GRADUATE",
+    "오답 취약 청크 3회 연속 능동 회상 성공 시 자동 졸업 확인"
+  );
+
+  // JSON Import / Bad JSON handling
+  const freshStore = MemorySystem.createMemoryStore( { getItem: () => null, setItem: () => {} } );
+  const badImport = freshStore.importBackupJson("not-a-json");
+  const goodImport = freshStore.importBackupJson(backupJson);
+  assert(
+    badImport.ok === false && goodImport.ok === true && goodImport.importedPassages === 1,
+    "BACKUP-ROUNDTRIP",
+    "JSON 백업 내보내기/가져오기 왕복 및 잘못된 파일 방어 확인"
+  );
+}
+
+/* ==========================================================================
+   SUITE 4: PlaybackController Deterministic Timing & State Machine Tests
+   ========================================================================== */
+function createFakeScheduler() {
+  let nowMs = 1000;
+  let nextId = 1;
+  const tasks = new Map();
+
+  return {
+    now: () => nowMs,
+    activeCount: () => tasks.size,
+    setTimeout(fn, delay) {
+      const id = nextId++;
+      tasks.set(id, { id, runAt: nowMs + Math.max(0, delay), fn });
+      return id;
+    },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
+    advanceBy(deltaMs) {
+      const target = nowMs + deltaMs;
+      let guard = 0;
+      while (guard++ < 5000) {
+        let earliest = null;
+        for (const t of tasks.values()) {
+          if (t.runAt <= target && (!earliest || t.runAt < earliest.runAt || (t.runAt === earliest.runAt && t.id < earliest.id))) {
+            earliest = t;
+          }
+        }
+        if (!earliest) break;
+        tasks.delete(earliest.id);
+        nowMs = earliest.runAt;
+        earliest.fn();
+      }
+      nowMs = target;
+    }
+  };
+}
+
+async function runSuite4PlaybackController() {
+  console.log("\n======================================================================");
+  console.log("⏱️ SUITE 4: PlaybackController 커스텀 속도 · 실시간 모드 전환 · 4단계 자동 안착");
+  console.log("======================================================================");
+
+  const PlaybackController = require(path.join(ROOT_DIR, "src/js/playback-controller.js"));
+
+  // Speed math & clamping
+  assert(
+    PlaybackController.msToWpm(250) === 240 &&
+      PlaybackController.wpmToMs(240) === 250 &&
+      PlaybackController.clampMsPerWord(-10) === 40 &&
+      PlaybackController.clampMsPerWord(99999) === 5000,
+    "SPEED-MATH",
+    "ms <-> WPM 양방향 변환 및 경계값(40ms~5000ms) 클램핑 정확"
+  );
+
+  const mockChunk3 = { wordCount: 3, charCount: 9, hasTerminalPunct: false, hasClausePunct: false };
+  const propMs = PlaybackController.computeChunkDurationMs(mockChunk3, {
+    msPerWord: 200,
+    speedScalingMode: "proportional",
+    cognitivePause: false
+  });
+  const fixedMs = PlaybackController.computeChunkDurationMs(mockChunk3, {
+    msPerWord: 200,
+    speedScalingMode: "fixed",
+    cognitivePause: false
+  });
+  assert(
+    propMs === 600 && fixedMs === 200,
+    "SPEED-SCALING",
+    `3단어 묶음 노출 시간 계산: 단어수 비례(${propMs}ms) vs 묶음당 고정(${fixedMs}ms)`
+  );
+
+  // Deterministic RSVP playback + Pause/Resume residual timing + Hot-swap chunkSize
+  const clock = createFakeScheduler();
+  const ctrl = PlaybackController.createPlaybackController({
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    chunkSize: 1,
+    msPerWord: 200,
+    cognitivePause: false
+  });
+
+  ctrl.setText("하나 둘 셋 넷 다섯 여섯");
+  ctrl.play();
+  assert(
+    ctrl.getSnapshot().status === "playing" && clock.activeCount() === 1,
+    "RSVP-START",
+    "재생 시작 시 단일 타이머 활성화"
+  );
+
+  // Advance 120ms into a 200ms word, then pause -> 80ms should remain!
+  clock.advanceBy(120);
+  ctrl.pause();
+  assert(
+    ctrl.getSnapshot().status === "paused" &&
+      ctrl.getSnapshot().currentIndex === 0 &&
+      clock.activeCount() === 0,
+    "PAUSE-CLEAN",
+    "일시정지 시 활성 타이머 0건 정리 확인"
+  );
+
+  ctrl.play(); // Resume remaining 80ms
+  clock.advanceBy(70); // Total 190ms -> still on chunk 0
+  const stillZero = ctrl.getSnapshot().currentIndex === 0;
+  clock.advanceBy(15); // Crosses remaining 80ms -> advances to chunk 1!
+  assert(
+    stillZero && ctrl.getSnapshot().currentIndex === 1,
+    "RESUME-RESIDUAL",
+    "일시정지 후 재개 시 잔여 시간(80ms) 정확히 유지 후 다음 단어로 전환"
+  );
+
+  // Hot-swap from 1-word to 2-word and speed change mid-playback -> NO duplicate timers!
+  clock.advanceBy(200); // Now at word index 2 ("셋")
+  ctrl.setChunkSize(2);
+  ctrl.setSpeedMs(100);
+  assert(
+    ctrl.getSnapshot().config.chunkSize === 2 &&
+      ctrl.getSnapshot().currentChunk.text === "셋 넷" &&
+      clock.activeCount() === 1,
+    "HOT-SWAP",
+    "재생 중 1단어->2단어 및 속도 즉시 변경 시 위치 보존 & 중복 타이머 0건"
+  );
+
+  clock.advanceBy(1000);
+  assert(ctrl.getSnapshot().status === "completed", "RSVP-COMPLETE", "끝까지 재생 후 completed 도달");
+
+  // Cued two-phase (cue -> reveal) transition test
+  const cueEvents = [];
+  ctrl.subscribe((s) => {
+    if (s.eventType === "chunk_cue" || s.eventType === "chunk_reveal") {
+      cueEvents.push(`${s.currentIndex}:${s.subPhase}`);
+    }
+  });
+  ctrl.setMode("cued", true); // 3 chunks in 2-word mode
+  clock.advanceBy(2000);
+  assert(
+    ctrl.getSnapshot().status === "completed" &&
+      cueEvents.includes("0:cue") &&
+      cueEvents.includes("0:reveal") &&
+      cueEvents.includes("2:cue") &&
+      cueEvents.includes("2:reveal"),
+    "CUED-2PHASE",
+    "초성 선행 인출 모드에서 모든 청크가 [단서 -> 정답 노출] 2단계 사이클로 정확히 전환됨"
+  );
+
+  // Cloze Active Recall + Hypercorrection Revenge Queue test
+  ctrl.updateConfig({ clozeDensity: 0.5 });
+  ctrl.setMode("cloze", true);
+  let waitGuard = 0;
+  while (ctrl.getSnapshot().status === "playing" && waitGuard++ < 30) {
+    clock.advanceBy(50);
+  }
+  assert(ctrl.getSnapshot().status === "cloze_prompt", "CLOZE-STOP", "빈칸 타겟 도달 시 능동 회상 프롬프트 정지");
+
+  // Switching chunkSize mid-cloze_prompt must NOT drop into paused reveal leak!
+  ctrl.setChunkSize(3);
+  while (ctrl.getSnapshot().status === "playing" && waitGuard++ < 60) {
+    clock.advanceBy(50);
+  }
+  assert(
+    ctrl.getSnapshot().status === "cloze_prompt" && ctrl.getSnapshot().subPhase === "cloze_hidden",
+    "CLOZE-CHUNK-SWITCH-NO-LEAK",
+    "빈칸 인출 대기 중 단어 묶음 단위(2->3단어) 변경 시 정답 노출 없이 빈칸 상태 유지"
+  );
+  ctrl.setChunkSize(2);
+  while (ctrl.getSnapshot().status === "playing" && waitGuard++ < 90) {
+    clock.advanceBy(50);
+  }
+
+  const firstTargetText = ctrl.getSnapshot().currentChunk.text;
+  clock.advanceBy(780); // Simulate exact 780ms thinking time
+  ctrl.submitTypedRecall("틀린답변");
+  assert(
+    ctrl.getSnapshot().status === "cloze_feedback" &&
+      ctrl.getSnapshot().lastClozeFeedback.isCorrect === false &&
+      ctrl.getSnapshot().lastClozeFeedback.latencyMs === 780,
+    "CLOZE-MISS-LATENCY",
+    "오답 판정 및 밀리초 반응속도(780ms) 정밀 측정 확인"
+  );
+  ctrl.confirmClozeContinue();
+
+  // Answer any remaining normal targets correctly until Revenge Phase triggers
+  let safety = 0;
+  let sawRevenge = false;
+  while (ctrl.getSnapshot().status !== "completed" && safety++ < 20) {
+    clock.advanceBy(1000);
+    const snap = ctrl.getSnapshot();
+    if (snap.inRevengePhase) sawRevenge = true;
+    if (snap.status === "cloze_prompt") {
+      clock.advanceBy(500);
+      ctrl.submitTypedRecall(snap.currentChunk.text);
+      ctrl.confirmClozeContinue();
+    }
+  }
+  assert(
+    sawRevenge &&
+      ctrl.getSnapshot().status === "completed" &&
+      ctrl.getSnapshot().metrics.revengeResolved >= 1,
+    "CLOZE-REVENGE",
+    `틀렸던 청크("${firstTargetText}")가 세션 끝 하이퍼코렉션 리벤지 큐에서 재출제 및 해결 후 완료됨`
+  );
+
+  // Auto-4 Full 4-Stage Automated Consolidation Pipeline test
+  const visitedSteps = new Set();
+  ctrl.subscribe((s) => {
+    if (s.auto4Step) visitedSteps.add(s.auto4Step.step);
+  });
+  ctrl.setMode("auto4", true);
+  let autoGuard = 0;
+  while (ctrl.getSnapshot().status !== "completed" && autoGuard++ < 40) {
+    clock.advanceBy(2500);
+    const snap = ctrl.getSnapshot();
+    if (snap.status === "cloze_prompt") {
+      clock.advanceBy(420);
+      ctrl.revealMentalRecall();
+      ctrl.rateMentalRecall(4);
+    }
+  }
+  assert(
+    ctrl.getSnapshot().status === "completed" &&
+      visitedSteps.has(1) &&
+      visitedSteps.has(2) &&
+      visitedSteps.has(3) &&
+      visitedSteps.has(4),
+    "AUTO4-PIPELINE",
+    "4단계 장기기억 자동 안착 루프(1.각인 -> 2.초성단서 -> 3.블라인드 -> 4.능동회상) 전 단계 완주"
+  );
+
+  ctrl.destroy();
+}
+
+/* ==========================================================================
+   SUITE 5: Real Headless Browser E2E via Chrome DevTools Protocol (CDP)
+   ========================================================================== */
+function findBrowserBinary() {
+  const candidates = [
+    process.env.CHROME_BIN,
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/chromium"
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on("error", reject);
+  });
+}
+
+function startStaticHttpServer(rootDir) {
+  const mimeMap = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml"
+  };
+
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = (req.url || "/").split("?")[0];
+      const rel = reqUrl === "/" ? "index.html" : reqUrl.replace(/^\/+/, "");
+      const filePath = path.resolve(rootDir, rel);
+      if (!filePath.startsWith(rootDir) || !fs.existsSync(filePath)) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { "Content-Type": mimeMap[ext] || "application/octet-stream" });
+      res.end(fs.readFileSync(filePath));
+    });
+    server.listen(0, "127.0.0.1", () => {
+      resolve({ server, port: server.address().port });
+    });
+  });
+}
+
+class CdpSession {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.ws = null;
+    this.seq = 1;
+    this.pending = new Map();
+    this.consoleErrors = [];
+    this.pageErrors = [];
+  }
+
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener("open", resolve, { once: true });
+      this.ws.addEventListener("error", reject, { once: true });
+    });
+
+    this.ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      } else if (msg.method === "Runtime.exceptionThrown") {
+        const desc =
+          msg.params?.exceptionDetails?.exception?.description ||
+          msg.params?.exceptionDetails?.text ||
+          "Uncaught exception";
+        this.pageErrors.push(desc);
+      } else if (msg.method === "Runtime.consoleAPICalled" && msg.params?.type === "error") {
+        const txt = (msg.params.args || []).map((a) => a.value ?? a.description ?? "").join(" ");
+        this.consoleErrors.push(txt);
+      }
+    });
+
+    await this.send("Page.enable");
+    await this.send("Runtime.enable");
+  }
+
+  send(method, params = {}) {
+    const id = this.seq++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expression) {
+    const res = await this.send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true
+    });
+    if (res.exceptionDetails) {
+      throw new Error(
+        res.exceptionDetails.exception?.description || res.exceptionDetails.text || "Eval error"
+      );
+    }
+    return res.result?.value;
+  }
+
+  close() {
+    try {
+      if (this.ws) this.ws.close();
+    } catch (_) {}
+  }
+}
+
+async function runSuite5BrowserE2E() {
+  console.log("\n======================================================================");
+  console.log("🌐 SUITE 5: 실제 헤드리스 브라우저(CDP) E2E 검증 (file:// · http:// · 반응형 · XSS)");
+  console.log("======================================================================");
+
+  const browserBin = findBrowserBinary();
+  assert(Boolean(browserBin), "BROWSER-BIN", `Chromium/Edge 실행 파일 감지 (${browserBin || "없음"})`);
+  if (!browserBin) return;
+
+  const debugPort = await getFreePort();
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "neuro-retriever-cdp-"));
+  const { server, port: httpPort } = await startStaticHttpServer(ROOT_DIR);
+
+  const proc = spawn(
+    browserBin,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--allow-file-access-from-files",
+      `--remote-debugging-port=${debugPort}`,
+      `--user-data-dir=${userDataDir}`,
+      "about:blank"
+    ],
+    { stdio: "ignore" }
+  );
+
+  let cdp = null;
+  try {
+    // Wait for CDP endpoint
+    let targetWs = null;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+        const list = await res.json();
+        const page = list.find((t) => t.type === "page");
+        if (page && page.webSocketDebuggerUrl) {
+          targetWs = page.webSocketDebuggerUrl;
+          break;
+        }
+      } catch (_) {}
+      await sleep(150);
+    }
+
+    assert(Boolean(targetWs), "CDP-CONNECT", "헤드리스 브라우저 CDP WebSocket 연결 성공");
+    if (!targetWs) return;
+
+    cdp = new CdpSession(targetWs);
+    await cdp.connect();
+
+    // 1) Test direct file:// opening (zero CORS / zero script errors)
+    const fileUrl = pathToFileURL(path.join(ROOT_DIR, "index.html")).href;
+    await cdp.send("Page.navigate", { url: fileUrl });
+    await sleep(650);
+
+    const fileBootOk = await cdp.eval(
+      `Boolean(window.__NeuroRetrieverApp && window.ChunkEngine && document.querySelectorAll('.word-slot').length >= 1)`
+    );
+    assert(
+      fileBootOk && cdp.pageErrors.length === 0,
+      "E2E-FILE-URL",
+      "로컬 file:// 더블클릭 실행 시 CORS 에러 없이 모든 모듈 및 스테이지 정상 부팅",
+      cdp.pageErrors.join("; ")
+    );
+
+    // 2) Test HTTP server full interactive user flow
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 860,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${httpPort}/` });
+    await sleep(650);
+
+    // Input custom 6-word Korean sentence and verify 1단어 / 2단어 / 3단어 Menu UI!
+    const chunkMenuResults = await cdp.eval(`(async () => {
+      const input = document.getElementById("sentence-input");
+      input.value = "첫째단어 둘째단어 셋째단어 넷째단어 다섯째 여섯째";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+
+      document.getElementById("menu-chunk-1").click();
+      const slots1 = Array.from(document.querySelectorAll("#stage-word-slots .word-slot")).map(el => el.innerText.trim());
+      const total1 = window.__NeuroRetrieverApp.controller.getSnapshot().totalChunks;
+
+      document.getElementById("menu-chunk-2").click();
+      const slots2 = Array.from(document.querySelectorAll("#stage-word-slots .word-slot")).map(el => el.innerText.trim());
+      const total2 = window.__NeuroRetrieverApp.controller.getSnapshot().totalChunks;
+
+      document.getElementById("menu-chunk-3").click();
+      const slots3 = Array.from(document.querySelectorAll("#stage-word-slots .word-slot")).map(el => el.innerText.trim());
+      const total3 = window.__NeuroRetrieverApp.controller.getSnapshot().totalChunks;
+
+      return { total1, slots1Len: slots1.length, total2, slots2Len: slots2.length, total3, slots3Len: slots3.length };
+    })()`);
+
+    assert(
+      chunkMenuResults.total1 === 6 &&
+        chunkMenuResults.slots1Len === 1 &&
+        chunkMenuResults.total2 === 3 &&
+        chunkMenuResults.slots2Len === 2 &&
+        chunkMenuResults.total3 === 2 &&
+        chunkMenuResults.slots3Len === 3,
+      "E2E-123-MENU-UI",
+      "메뉴 UI [1단어 / 2단어 / 3단어] 선택 시 스테이지에 각각 1개 / 2개 / 3개 분리 단어 슬롯 정확 렌더링"
+    );
+
+    // 3) Custom Speed Controls (ms input, WPM input, scaling radio, out-of-range clamp)
+    const speedResults = await cdp.eval(`(() => {
+      document.getElementById("chk-cognitive-pause").click(); // Turn off cognitive pause for exact ms verification
+      const msInput = document.getElementById("speed-ms-input");
+      const wpmInput = document.getElementById("speed-wpm-input");
+
+      msInput.value = "150";
+      msInput.dispatchEvent(new Event("input", { bubbles: true }));
+      const wpmAt150 = Number(wpmInput.value);
+      const durProp3 = window.__NeuroRetrieverApp.controller.getSnapshot().currentDurationMs;
+
+      // Switch to fixed chunk duration
+      const fixedRadio = document.querySelector('input[name="speed-scaling"][value="fixed"]');
+      fixedRadio.checked = true;
+      fixedRadio.dispatchEvent(new Event("change", { bubbles: true }));
+      const durFixed3 = window.__NeuroRetrieverApp.controller.getSnapshot().currentDurationMs;
+
+      // Custom WPM input -> updates ms
+      wpmInput.value = "500";
+      wpmInput.dispatchEvent(new Event("change", { bubbles: true }));
+      const msAt500Wpm = Number(msInput.value);
+
+      // Out-of-bounds negative input -> clamps to 40ms
+      msInput.value = "-99";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+      const clampedLowMs = Number(msInput.value);
+
+      return { wpmAt150, durProp3, durFixed3, msAt500Wpm, clampedLowMs };
+    })()`);
+
+    assert(
+      speedResults.wpmAt150 === 400 &&
+        speedResults.durProp3 === 450 &&
+        speedResults.durFixed3 === 150 &&
+        speedResults.msAt500Wpm === 120 &&
+        speedResults.clampedLowMs === 40,
+      "E2E-CUSTOM-SPEED",
+      "커스텀 속도 입력(150ms=400WPM, 500WPM=120ms), 비례(450ms)/고정(150ms) 전환 및 음수 방어(40ms) 완벽 작동"
+    );
+
+    // 4) Real RSVP playback + Cued Chosung mode + Active Cloze + SRS Vault save & Pin
+    const ltmFlowResults = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise(r => setTimeout(r, ms));
+      document.getElementById("menu-chunk-2").click();
+      const msInput = document.getElementById("speed-ms-input");
+      msInput.value = "60";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+      // Pin first chunk ("첫째단어 둘째단어") and save passage to SRS Vault
+      document.getElementById("btn-pin-chunk").click();
+      document.getElementById("passage-title-input").value = "E2E 장기기억 검증 문장";
+      document.getElementById("btn-save-passage").click();
+
+      const savedCount = document.getElementById("kpi-saved-count").textContent.trim();
+      const weakCount = document.getElementById("kpi-weak-count").textContent.trim();
+
+      // Switch to Cued mode and observe cue slot
+      document.getElementById("mode-tab-cued").click();
+      const cuePreview = Array.from(document.querySelectorAll("#stage-word-slots .word-slot.cue-slot"))
+        .map(el => el.innerText.replace(/\\d단어/g, "").trim());
+
+      // Switch to Cloze mode, start, and answer typed recall
+      document.getElementById("mode-tab-cloze").click();
+      document.getElementById("btn-play-pause").click();
+      await sleepDom(120);
+
+      let answeredCloze = false;
+      for (let i = 0; i < 6; i++) {
+        const snap = window.__NeuroRetrieverApp.controller.getSnapshot();
+        if (snap.status === "cloze_prompt" && snap.currentChunk) {
+          const ansInput = document.getElementById("cloze-answer-input");
+          ansInput.value = snap.currentChunk.text;
+          document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+          answeredCloze = true;
+          await sleepDom(650);
+        } else {
+          await sleepDom(100);
+        }
+      }
+
+      return { savedCount, weakCount, cuePreview, answeredCloze };
+    })()`);
+
+    assert(
+      ltmFlowResults.savedCount === "1" &&
+        ltmFlowResults.weakCount === "1" &&
+        ltmFlowResults.cuePreview[0] === "ㅊㅉㄷㅇ" &&
+        ltmFlowResults.answeredCloze === true,
+      "E2E-LTM-FLOW",
+      `초성 단서 렌더링(${ltmFlowResults.cuePreview.join(", ")}), 빈칸 타이핑 능동 회상, 취약 핀 및 SRS 보관함 저장 검증`
+    );
+
+    // 5) XSS Injection Defense + Long Unbroken Token + Dark/Light Theme + 360x640 Mobile Zero-Overflow
+    await cdp.eval(`(() => {
+      const xssAndLong = '<img src=x onerror="window.__xss=1"> <script>window.__xss=2</script> ' + '초장문단어오버플로우방지테스트'.repeat(5);
+      const input = document.getElementById("sentence-input");
+      input.value = xssAndLong;
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("menu-chunk-3").click();
+    })()`);
+    await sleep(150);
+
+    const xssSafe = await cdp.eval(`window.__xss === undefined`);
+    assert(xssSafe, "E2E-XSS-SAFE", "HTML/스크립트 태그 문장 입력 시 XSS 실행 0건 (안전한 리터럴 텍스트 렌더링)");
+
+    // Resize to 360x640 mobile in both Dark and Light themes + WCAG 2.1 Contrast Audit
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 360,
+      height: 640,
+      deviceScaleFactor: 2,
+      mobile: true
+    });
+    await sleep(200);
+
+    const mobileAndContrastAudit = await cdp.eval(`(() => {
+      function parseRgb(str) {
+        const m = str && str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+      }
+      function relLum([r, g, b]) {
+        const f = (c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      }
+      function contrast(el, bgEl) {
+        const fg = parseRgb(getComputedStyle(el).color);
+        const bg = parseRgb(getComputedStyle(bgEl || el).backgroundColor);
+        const l1 = relLum(fg);
+        const l2 = relLum(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      }
+
+      const slot = document.querySelector(".word-slot");
+      const wordText = document.querySelector(".word-slot .word-text");
+      const activeSeg = document.querySelector(".seg-btn.active");
+      const primaryBtn = document.getElementById("btn-play-pause");
+
+      const darkOverflow = document.documentElement.scrollWidth > window.innerWidth;
+      const darkWordContrast = contrast(wordText, slot);
+      const darkBtnContrast = contrast(primaryBtn, primaryBtn);
+      const darkSegContrast = contrast(activeSeg, activeSeg);
+
+      document.getElementById("btn-theme-toggle").click();
+      const themeAfterClick = document.documentElement.getAttribute("data-theme");
+      const lightOverflow = document.documentElement.scrollWidth > window.innerWidth;
+      const lightWordContrast = contrast(wordText, slot);
+      const lightBtnContrast = contrast(primaryBtn, primaryBtn);
+
+      return {
+        darkOverflow,
+        lightOverflow,
+        themeAfterClick,
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        minWordContrast: Math.min(darkWordContrast, lightWordContrast),
+        minBtnContrast: Math.min(darkBtnContrast, lightBtnContrast, darkSegContrast)
+      };
+    })()`);
+
+    assert(
+      !mobileAndContrastAudit.darkOverflow &&
+        !mobileAndContrastAudit.lightOverflow &&
+        mobileAndContrastAudit.themeAfterClick === "light",
+      "E2E-MOBILE-360",
+      `모바일(360×640) 다크/라이트 양 테마 및 초장문 단어에서 가로 스크롤 넘침 0건 (${mobileAndContrastAudit.scrollW}px <= ${mobileAndContrastAudit.innerW}px)`
+    );
+
+    assert(
+      mobileAndContrastAudit.minWordContrast >= 12.0 &&
+        mobileAndContrastAudit.minBtnContrast >= 4.8,
+      "E2E-WCAG-CONTRAST",
+      `다크/라이트 양 테마 WCAG 명도 대비 통과 (단어 슬롯 ${mobileAndContrastAudit.minWordContrast.toFixed(1)}:1 AAA, 버튼 ${mobileAndContrastAudit.minBtnContrast.toFixed(1)}:1 AA+)`
+    );
+
+    assert(
+      cdp.pageErrors.length === 0 && cdp.consoleErrors.length === 0,
+      "E2E-ZERO-ERRORS",
+      "브라우저 런타임 예외 및 콘솔 에러 0건",
+      [...cdp.pageErrors, ...cdp.consoleErrors].join("; ")
+    );
+  } finally {
+    if (cdp) cdp.close();
+    server.close();
+    try {
+      proc.kill();
+    } catch (_) {}
+    await sleep(200);
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch (_) {}
+  }
+}
+
+/* ==========================================================================
+   MAIN RUNNER
+   ========================================================================== */
+async function main() {
+  console.log("🚀 빠른 단어 인출기 (NeuroRetriever) 전수 자동화 검증 시작...");
+  await runSuite1Static();
+  await runSuite2ChunkEngine();
+  await runSuite3MemorySystem();
+  await runSuite4PlaybackController();
+  await runSuite5BrowserE2E();
+
+  console.log("\n======================================================================");
+  console.log(`📊 최종 검증 결과: 통과 ${passed}건 / 실패 ${failed}건`);
+  console.log("======================================================================");
+
+  if (failed > 0) {
+    for (const f of failureLog) {
+      console.error("  - " + f);
+    }
+    process.exit(1);
+  }
+}
+
+main().catch((err) => {
+  console.error("치명적 테스트 실행 오류:", err);
+  process.exit(1);
+});

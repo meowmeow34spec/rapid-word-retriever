@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="기억 인출 속도를 극대화하고 장기기억으로 빠르게 안착시키는 1·2·3단어 청크 인출기 및 능동 회상 트레이너" />
+  <title>⚡ 빠른 단어 인출기 (NeuroRetriever) — 1·2·3단어 고속 인출 &amp; 장기기억 안착기</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f172a'/%3E%3Cpath d='M36 8L14 36h16l-2 20 22-28H34l2-20z' fill='%2338bdf8'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="src/css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">⚡</div>
+        <div>
+          <h1 class="brand-title">빠른 단어 인출기 <span class="brand-sub">NeuroRetriever</span></h1>
+          <p class="brand-tagline">1 · 2 · 3단어 분리 인출 · ms 단위 커스텀 속도 · 4단계 장기기억 고속 안착 엔진</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" id="btn-quick-auto4" class="btn btn-accent" title="현재 문장으로 4단계 장기기억 자동 안착 루프 즉시 시작">
+          🚀 4단계 장기기억 자동 안착
+        </button>
+        <button type="button" id="btn-sound-toggle" class="btn btn-ghost icon-pill" aria-pressed="false" title="미세 인출 효과음 켜기/끄기">
+          🔇 효과음 OFF
+        </button>
+        <button type="button" id="btn-tts-toggle" class="btn btn-ghost icon-pill" aria-pressed="false" title="청각 이중부호화(TTS) 켜기/끄기">
+          🗣️ 음성 OFF
+        </button>
+        <button type="button" id="btn-theme-toggle" class="btn btn-ghost icon-pill" title="다크/라이트 테마 전환">
+          ☀️ 라이트 모드
+        </button>
+        <button type="button" id="btn-shortcuts-open" class="btn btn-ghost icon-pill" aria-haspopup="dialog" title="단축키 및 인지과학 원리 안내">
+          ⌨️ 단축키
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary Menu Bar: 1/2/3-Word Chunk Selector + Cognitive LTM Mode Selector -->
+    <section class="control-menu-bar" aria-label="단어 묶음 단위 및 장기기억 훈련 모드 메뉴">
+      <!-- 1 / 2 / 3 Word Selection Menu UI -->
+      <div class="menu-card chunk-menu-card">
+        <div class="menu-card-header">
+          <span class="menu-label">단어 출력 단위 메뉴</span>
+          <span id="chunk-summary-badge" class="meta-pill">총 0묶음</span>
+        </div>
+        <div class="segmented-menu" role="radiogroup" aria-label="한 단어, 두 단어, 세 단어 출력 단위 선택">
+          <button
+            type="button"
+            class="seg-btn active"
+            data-chunk-size="1"
+            role="radio"
+            aria-checked="true"
+            id="menu-chunk-1"
+          >
+            <span class="seg-num">1단어</span>
+            <span class="seg-desc">한 단어씩 따로</span>
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            data-chunk-size="2"
+            role="radio"
+            aria-checked="false"
+            id="menu-chunk-2"
+          >
+            <span class="seg-num">2단어</span>
+            <span class="seg-desc">두 단어씩 따로</span>
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            data-chunk-size="3"
+            role="radio"
+            aria-checked="false"
+            id="menu-chunk-3"
+          >
+            <span class="seg-num">3단어</span>
+            <span class="seg-desc">세 단어씩 따로</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 4 Long-Term Memory Consolidation Modes -->
+      <div class="menu-card mode-menu-card">
+        <div class="menu-card-header">
+          <span class="menu-label">장기기억 안착 훈련 모드</span>
+          <span id="mode-helper-badge" class="meta-pill accent">초고속 시각 프라이밍</span>
+        </div>
+        <div class="mode-tabs" role="tablist" aria-label="장기기억 훈련 모드 선택">
+          <button type="button" class="mode-tab active" data-mode="rsvp" role="tab" aria-selected="true" id="mode-tab-rsvp">
+            <span class="mode-tab-title">⚡ 고속 각인</span>
+            <span class="mode-tab-sub">RSVP 프라이밍</span>
+          </button>
+          <button type="button" class="mode-tab" data-mode="cued" role="tab" aria-selected="false" id="mode-tab-cued">
+            <span class="mode-tab-title">🧩 초성·단서 인출</span>
+            <span class="mode-tab-sub">단서 선행 회상</span>
+          </button>
+          <button type="button" class="mode-tab" data-mode="cloze" role="tab" aria-selected="false" id="mode-tab-cloze">
+            <span class="mode-tab-title">🎯 빈칸 능동 회상</span>
+            <span class="mode-tab-sub">반응속도·오답교정</span>
+          </button>
+          <button type="button" class="mode-tab" data-mode="auto4" role="tab" aria-selected="false" id="mode-tab-auto4">
+            <span class="mode-tab-title">🚀 4단계 자동 안착</span>
+            <span class="mode-tab-sub">각인→단서→예측→검증</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Mode-Specific Sub-Options Strip (Cued / Cloze / Auto4 Step Banner) -->
+    <section id="submode-bar" class="submode-bar" aria-label="모드 세부 설정">
+      <!-- Cued Options -->
+      <div id="cued-options-group" class="submode-group hidden">
+        <span class="submode-title">단서 유형:</span>
+        <div class="chip-row" role="group" aria-label="선행 인출 단서 유형">
+          <button type="button" class="chip-btn active" data-cue-style="chosung">초성·이니셜 (ㄱㅇ / r___)</button>
+          <button type="button" class="chip-btn" data-cue-style="firstChar">첫 글자 단서 (기_ / r___)</button>
+          <button type="button" class="chip-btn" data-cue-style="blind">블라인드 실루엣 (▢▢)</button>
+        </div>
+        <span class="submode-note">정답이 나타나기 전 단서를 보고 뇌에서 먼저 단어를 인출하세요!</span>
+      </div>
+
+      <!-- Cloze Options -->
+      <div id="cloze-options-group" class="submode-group hidden">
+        <span class="submode-title">빈칸 출제 밀도:</span>
+        <div class="chip-row" role="group" aria-label="능동 회상 빈칸 밀도">
+          <button type="button" class="chip-btn active" data-cloze-density="0.4">핵심 40%</button>
+          <button type="button" class="chip-btn" data-cloze-density="0.65">심화 65%</button>
+          <button type="button" class="chip-btn" data-cloze-density="1">전수 100%</button>
+        </div>
+        <span class="submode-note">핀(⭐)으로 찜한 취약 단어 묶음은 항상 최우선 출제됩니다.</span>
+      </div>
+
+      <!-- Auto-4 Step Progress Strip -->
+      <div id="auto4-progress-group" class="submode-group auto4-strip hidden">
+        <div class="auto4-steps-pills" id="auto4-steps-pills">
+          <span class="step-pill active" data-step="1">1. 고속 각인</span>
+          <span class="step-pill" data-step="2">2. 초성 선행인출</span>
+          <span class="step-pill" data-step="3">3. 블라인드 예측</span>
+          <span class="step-pill" data-step="4">4. 능동 회상 검증</span>
+        </div>
+        <span id="auto4-step-desc" class="submode-note">4단계 연속 인출로 단기기억을 장기기억으로 빠르게 전이시킵니다.</span>
+      </div>
+
+      <!-- Default RSVP Options -->
+      <div id="rsvp-options-group" class="submode-group">
+        <label class="toggle-inline">
+          <input type="checkbox" id="chk-orp-guide" checked />
+          <span>최적 시선 고정점(ORP) 강조</span>
+        </label>
+        <label class="toggle-inline">
+          <input type="checkbox" id="chk-context-strip" checked />
+          <span>현재 문장 맥락 표시</span>
+        </label>
+        <label class="toggle-inline">
+          <input type="checkbox" id="chk-loop-playback" />
+          <span>무한 반복 재생</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Central Word Retrieval Stage -->
+    <main class="retrieval-stage-card" aria-label="단어 인출 스테이지">
+      <!-- Top Stage Status Row -->
+      <div class="stage-top-bar">
+        <div class="stage-breadcrumbs">
+          <span id="stage-status-pill" class="status-pill idle">대기 중</span>
+          <span id="stage-sentence-counter" class="stage-meta">문장 0 / 0</span>
+          <span id="stage-chunk-counter" class="stage-meta">묶음 0 / 0</span>
+          <span id="stage-word-mode-indicator" class="stage-meta highlight">1단어 분리 모드</span>
+        </div>
+        <div class="stage-top-right">
+          <span id="stage-latency-badge" class="stage-meta latency-pill hidden">평균 반응: -- ms</span>
+          <button
+            type="button"
+            id="btn-pin-chunk"
+            class="btn btn-small btn-ghost"
+            aria-pressed="false"
+            title="현재 단어 묶음을 취약 청크로 핀 고정하여 집중 복습합니다 (단축키 P)"
+          >
+            ☆ 취약 핀 (P)
+          </button>
+        </div>
+      </div>
+
+      <!-- Sentence Context Preview Strip -->
+      <div id="sentence-context-bar" class="sentence-context-bar" aria-live="off">
+        문장을 입력하거나 아래 프리셋을 선택해 인출 훈련을 시작하세요.
+      </div>
+
+      <!-- Focal Word Presentation Arena -->
+      <div id="stage-arena" class="stage-arena" data-chunk-size="1" data-orp="on">
+        <div class="orp-reticle top" aria-hidden="true"></div>
+
+        <!-- Phase Indicator inside Arena (Cue vs Reveal vs Revenge) -->
+        <div id="arena-phase-tag" class="arena-phase-tag hidden">초성 단서 · 먼저 떠올리세요!</div>
+
+        <!-- 1, 2, or 3 Distinct Word Slots Render Here -->
+        <div id="stage-word-slots" class="stage-word-slots" aria-live="polite" aria-atomic="true">
+          <div class="word-slot empty-slot">문장을 불러오는 중…</div>
+        </div>
+
+        <!-- Cloze Active Recall Interactive Panel (Shown during Cloze Prompt / Rate / Feedback) -->
+        <div id="cloze-interaction-panel" class="cloze-panel hidden">
+          <!-- Prompt State -->
+          <div id="cloze-prompt-view" class="cloze-subview">
+            <div class="cloze-stopwatch-row">
+              <span class="cloze-instruction">빈칸에 들어갈 <strong id="cloze-wordcount-label">1단어</strong>를 인출하세요!</span>
+              <span id="cloze-live-timer" class="stopwatch-badge">⏱ 0.00s</span>
+            </div>
+            <form id="cloze-form" class="cloze-input-row" autocomplete="off">
+              <input
+                type="text"
+                id="cloze-answer-input"
+                class="cloze-input"
+                placeholder="기억나는 단어를 입력 후 Enter (또는 머릿속 인출 후 정답 확인)"
+                aria-label="빈칸 단어 인출 입력"
+              />
+              <button type="submit" id="btn-cloze-submit" class="btn btn-primary">확인 (Enter)</button>
+            </form>
+            <div class="cloze-helper-actions">
+              <button type="button" id="btn-cloze-hint" class="btn btn-small btn-ghost">
+                💡 단서 힌트 (H)
+              </button>
+              <button type="button" id="btn-cloze-mental-reveal" class="btn btn-small btn-secondary">
+                👁️ 머릿속 인출 완료 · 정답 보기
+              </button>
+            </div>
+          </div>
+
+          <!-- Mental Self-Rating State -->
+          <div id="cloze-rate-view" class="cloze-subview hidden">
+            <p class="cloze-rate-prompt">얼마나 빠르고 정확하게 떠올랐나요? (숫자키 1~4)</p>
+            <div class="rating-grid">
+              <button type="button" class="rate-btn rate-again" data-grade="1">
+                <strong>1 · 미인출</strong>
+                <span>즉시 재각인</span>
+              </button>
+              <button type="button" class="rate-btn rate-hard" data-grade="2">
+                <strong>2 · 느린 인출</strong>
+                <span>단기 복습</span>
+              </button>
+              <button type="button" class="rate-btn rate-good" data-grade="3">
+                <strong>3 · 정확 인출</strong>
+                <span>표준 승급</span>
+              </button>
+              <button type="button" class="rate-btn rate-fast" data-grade="4">
+                <strong>4 · 즉각 인출</strong>
+                <span>장기기억 가속</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Hypercorrection Feedback State -->
+          <div id="cloze-feedback-view" class="cloze-subview hidden">
+            <div id="cloze-feedback-banner" class="feedback-banner"></div>
+            <div id="cloze-diff-box" class="diff-box"></div>
+            <button type="button" id="btn-cloze-continue" class="btn btn-primary">
+              다음 묶음 계속 (Enter / Space)
+            </button>
+          </div>
+        </div>
+
+        <!-- Session Completion Summary Overlay -->
+        <div id="completion-panel" class="completion-panel hidden">
+          <div class="completion-header">
+            <span class="completion-icon">🏆</span>
+            <h2 id="completion-title">인출 세션 완료!</h2>
+          </div>
+          <p id="completion-summary-text" class="completion-desc"></p>
+          <div class="completion-actions">
+            <button type="button" id="btn-complete-replay" class="btn btn-secondary">🔁 같은 모드 다시 인출</button>
+            <button type="button" id="btn-complete-nextmode" class="btn btn-primary">🧩 다음 장기기억 단계로 심화</button>
+            <button type="button" id="btn-complete-save-srs" class="btn btn-accent">💾 장기기억 보관함에 기록</button>
+          </div>
+        </div>
+
+        <div class="orp-reticle bottom" aria-hidden="true"></div>
+      </div>
+
+      <!-- Progress Scrubber & Transport Controls -->
+      <div class="transport-bar">
+        <div class="scrubber-row">
+          <label for="chunk-scrubber" class="sr-only">청크 위치 이동</label>
+          <input
+            type="range"
+            id="chunk-scrubber"
+            class="scrubber-slider"
+            min="0"
+            max="0"
+            value="0"
+            step="1"
+          />
+        </div>
+
+        <div class="transport-buttons">
+          <button type="button" id="btn-restart" class="btn btn-ghost" title="처음부터 (R)">
+            ⏮ 처음
+          </button>
+          <button type="button" id="btn-prev" class="btn btn-ghost" title="이전 단어 묶음 (←)">
+            ⏪ 이전
+          </button>
+          <button type="button" id="btn-play-pause" class="btn btn-primary btn-play-main" title="재생 / 일시정지 (Space)">
+            ▶ 인출 시작 (Space)
+          </button>
+          <button type="button" id="btn-next" class="btn btn-ghost" title="다음 단어 묶음 (→)">
+            다음 ⏩
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Custom Speed Control Panel ("한 단어가 지나가는 속도 커스텀 조절") -->
+    <section class="speed-control-panel" aria-label="한 단어 통과 속도 커스텀 조절">
+      <div class="speed-panel-header">
+        <div>
+          <h2 class="panel-title">⏱️ 한 단어 통과 속도 커스텀 조절</h2>
+          <p class="panel-subtitle">밀리초(ms/단어)와 분당 단어 수(WPM)를 직접 입력하거나 슬라이더로 미세 조절하세요.</p>
+        </div>
+        <div id="effective-exposure-badge" class="exposure-readout">
+          1단어 기준 <strong>250ms</strong> · 현재 1단어 묶음 노출 <strong>250ms</strong> (240 WPM)
+        </div>
+      </div>
+
+      <div class="speed-controls-grid">
+        <!-- Slider -->
+        <div class="speed-slider-box">
+          <div class="slider-labels">
+            <span>초고속 (40ms · 1500 WPM)</span>
+            <span>집중 정독 (1500ms+ · 40 WPM)</span>
+          </div>
+          <label for="speed-ms-slider" class="sr-only">한 단어 통과 시간 슬라이더 (ms)</label>
+          <input
+            type="range"
+            id="speed-ms-slider"
+            class="speed-slider"
+            min="40"
+            max="1500"
+            step="5"
+            value="250"
+          />
+          <div class="speed-presets" role="group" aria-label="빠른 속도 프리셋">
+            <button type="button" class="preset-chip" data-ms="500">정독 500ms (120 WPM)</button>
+            <button type="button" class="preset-chip active" data-ms="250">표준 250ms (240 WPM)</button>
+            <button type="button" class="preset-chip" data-ms="167">고속 167ms (360 WPM)</button>
+            <button type="button" class="preset-chip" data-ms="120">초고속 120ms (500 WPM)</button>
+            <button type="button" class="preset-chip" data-ms="80">극한 80ms (750 WPM)</button>
+          </div>
+        </div>
+
+        <!-- Direct Numeric Custom Inputs -->
+        <div class="speed-numeric-box">
+          <div class="num-field">
+            <label for="speed-ms-input">1단어 시간 (ms)</label>
+            <div class="stepper-group">
+              <button type="button" id="btn-ms-minus" class="stepper-btn" title="10ms 더 빠르게 (-10ms)">−10</button>
+              <input
+                type="number"
+                id="speed-ms-input"
+                min="40"
+                max="5000"
+                step="5"
+                value="250"
+              />
+              <button type="button" id="btn-ms-plus" class="stepper-btn" title="10ms 더 천천히 (+10ms)">+10</button>
+            </div>
+            <span class="field-hint">범위: 40ms ~ 5000ms</span>
+          </div>
+
+          <div class="num-field">
+            <label for="speed-wpm-input">분당 단어 수 (WPM)</label>
+            <div class="stepper-group">
+              <button type="button" id="btn-wpm-minus" class="stepper-btn" title="20 WPM 감속">−20</button>
+              <input
+                type="number"
+                id="speed-wpm-input"
+                min="12"
+                max="1500"
+                step="5"
+                value="240"
+              />
+              <button type="button" id="btn-wpm-plus" class="stepper-btn" title="20 WPM 가속">+20</button>
+            </div>
+            <span class="field-hint">범위: 12 ~ 1500 WPM</span>
+          </div>
+        </div>
+
+        <!-- Multi-Word Timing Scaling & Cognitive Rhythm -->
+        <div class="speed-options-box">
+          <div class="scaling-radio-group" role="radiogroup" aria-label="2·3단어 묶음 시간 배분 방식">
+            <span class="mini-group-title">2·3단어 묶음 시간 기준</span>
+            <label class="radio-row">
+              <input type="radio" name="speed-scaling" value="proportional" checked />
+              <span><strong>단어수 비례</strong> (1단어 시간 × 단어수)</span>
+            </label>
+            <label class="radio-row">
+              <input type="radio" name="speed-scaling" value="fixed" />
+              <span><strong>묶음당 고정</strong> (몇 단어든 동일 시간)</span>
+            </label>
+          </div>
+
+          <label class="toggle-inline rhythm-toggle">
+            <input type="checkbox" id="chk-cognitive-pause" checked />
+            <span>문장 끝·쉼표 인지 호흡 보정 (+여운)</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Dual Workspace: Sentence Editor & Preview + SRS Long-Term Memory Vault -->
+    <div class="workspace-grid">
+      <!-- Left Column: Sentence Input, Presets, and Chunk Preview -->
+      <section class="workspace-card" aria-label="문장 입력 및 단어 묶음 미리보기">
+        <div class="card-header">
+          <div>
+            <h2 class="panel-title">📝 암기·인출할 문장 입력</h2>
+            <p class="panel-subtitle">문장을 넣으면 선택한 1·2·3단어 단위로 즉시 분해되어 따로따로 출력됩니다.</p>
+          </div>
+          <span id="editor-live-stats" class="meta-pill">0문장 · 0단어</span>
+        </div>
+
+        <!-- Built-in Study Presets -->
+        <div class="preset-bar">
+          <span class="preset-label">예시 문장:</span>
+          <div id="starter-presets-row" class="chip-row"></div>
+        </div>
+
+        <div class="editor-fields">
+          <div class="title-input-row">
+            <label for="passage-title-input" class="sr-only">문장 제목 (선택)</label>
+            <input
+              type="text"
+              id="passage-title-input"
+              class="text-input"
+              placeholder="문장 제목 (예: 인지심리학 3장 핵심 정의 — 보관함 저장 시 사용)"
+              maxlength="100"
+            />
+          </div>
+
+          <label for="sentence-input" class="sr-only">인출할 문장 입력칸</label>
+          <textarea
+            id="sentence-input"
+            class="sentence-textarea"
+            rows="5"
+            placeholder="여기에 빠르게 암기하고 장기기억으로 정착시킬 문장이나 단락을 붙여넣으세요..."
+          ></textarea>
+          <p id="input-validation-msg" class="validation-msg hidden" role="alert"></p>
+        </div>
+
+        <div class="editor-actions-row">
+          <div class="editor-toggles">
+            <label class="toggle-inline" title="켜면 서로 다른 문장의 단어가 한 묶음으로 합쳐지지 않습니다">
+              <input type="checkbox" id="chk-sentence-boundary" checked />
+              <span>문장 경계 보호 (문장별 끊기)</span>
+            </label>
+          </div>
+
+          <div class="editor-btns">
+            <button type="button" id="btn-clear-input" class="btn btn-ghost btn-small">지우기</button>
+            <button type="button" id="btn-save-passage" class="btn btn-secondary">💾 장기기억 보관함 저장</button>
+            <button type="button" id="btn-apply-play" class="btn btn-primary">⚡ 적용 &amp; 인출 시작</button>
+          </div>
+        </div>
+
+        <!-- Live Chunk Decomposition Preview -->
+        <div class="chunk-preview-box">
+          <div class="preview-header">
+            <span id="preview-title-label" class="preview-title">분해된 단어 묶음 미리보기 (클릭 시 해당 위치로 즉시 이동)</span>
+            <span id="preview-est-time" class="preview-time">예상 소요 0.0초</span>
+          </div>
+          <div id="chunk-preview-chips" class="chunk-preview-chips" aria-label="분해된 청크 목록"></div>
+        </div>
+      </section>
+
+      <!-- Right Column: SRS Long-Term Memory Vault & Weak Chunk Revenge Drill -->
+      <section class="workspace-card" aria-label="장기기억 간격반복 보관함 및 취약 청크 인출소">
+        <div class="card-header">
+          <div>
+            <h2 class="panel-title">🧠 장기기억 SRS 보관함 &amp; 취약 인출소</h2>
+            <p class="panel-subtitle">망각곡선 주기(10분 → 1일 → 3일 → 7일+)와 반응속도(ms)를 추적해 영구 기억으로 고정합니다.</p>
+          </div>
+          <div class="backup-btns">
+            <button type="button" id="btn-export-json" class="btn btn-ghost btn-small" title="장기기억 데이터 JSON 백업">내보내기</button>
+            <label class="btn btn-ghost btn-small file-btn-label" title="JSON 백업 불러오기">
+              가져오기
+              <input type="file" id="input-import-json" accept="application/json,.json" class="sr-only" />
+            </label>
+          </div>
+        </div>
+
+        <!-- KPI Metrics -->
+        <div class="kpi-grid">
+          <div class="kpi-box">
+            <span class="kpi-label">보관 문장</span>
+            <strong id="kpi-saved-count" class="kpi-val">0</strong>
+          </div>
+          <div class="kpi-box due">
+            <span class="kpi-label">복습 도래 (Due)</span>
+            <strong id="kpi-due-count" class="kpi-val">0</strong>
+          </div>
+          <div class="kpi-box">
+            <span class="kpi-label">최고 인출 속도</span>
+            <strong id="kpi-fastest-ms" class="kpi-val">--</strong>
+          </div>
+          <div class="kpi-box weak">
+            <span class="kpi-label">취약 청크</span>
+            <strong id="kpi-weak-count" class="kpi-val">0</strong>
+          </div>
+        </div>
+
+        <!-- Quick Consolidation Triggers -->
+        <div class="vault-quick-actions">
+          <button type="button" id="btn-review-due" class="btn btn-primary btn-small">
+            🔥 복습 도래 문장 바로 인출
+          </button>
+          <button type="button" id="btn-drill-weak" class="btn btn-accent btn-small">
+            ⚡ 취약 청크만 모아서 집중 타격
+          </button>
+        </div>
+
+        <!-- Weak Chunks Bank -->
+        <div class="weak-bank-box">
+          <div class="subbox-header">
+            <span class="subbox-title">⭐ 취약·오답 단어 묶음 (3회 연속 회상 성공 시 자동 졸업)</span>
+          </div>
+          <div id="weak-chunks-list" class="weak-chunks-list">
+            <span class="empty-hint">인출 중 헷갈리는 구간에서 [☆ 취약 핀 (P)]을 누르거나 빈칸 테스트에서 틀리면 이곳에 자동 수집됩니다.</span>
+          </div>
+        </div>
+
+        <!-- Saved SRS Passages List -->
+        <div class="saved-passages-box">
+          <div class="subbox-header">
+            <span class="subbox-title">📚 망각곡선 스케줄링 문장 목록</span>
+          </div>
+          <div id="saved-passages-list" class="saved-passages-list"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast-banner" class="toast-banner hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <!-- Keyboard Shortcuts & Cognitive Science Modal -->
+  <div id="shortcuts-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-title">⌨️ 단축키 &amp; 장기기억 고속 안착 가이드</h2>
+        <button type="button" id="btn-shortcuts-close" class="btn btn-ghost btn-small" aria-label="닫기">✕ 닫기</button>
+      </div>
+      <div class="modal-body">
+        <div class="shortcut-list">
+          <div class="sc-row"><kbd>Space</kbd><span>인출 재생 / 일시정지 (빈칸 모드에서는 정답 확인·계속)</span></div>
+          <div class="sc-row"><kbd>Alt + 1 / 2 / 3</kbd><span><strong>1단어 / 2단어 / 3단어</strong> 출력 단위 즉시 전환</span></div>
+          <div class="sc-row"><kbd>←</kbd> / <kbd>→</kbd><span>이전 / 다음 단어 묶음 이동</span></div>
+          <div class="sc-row"><kbd>[</kbd> / <kbd>]</kbd><span>한 단어 통과 속도 15ms 감속 / 15ms 가속</span></div>
+          <div class="sc-row"><kbd>P</kbd><span>현재 단어 묶음 취약 핀(⭐) 고정/해제</span></div>
+          <div class="sc-row"><kbd>H</kbd><span>빈칸 능동 회상 중 초성 → 첫글자 단서 힌트</span></div>
+          <div class="sc-row"><kbd>1 ~ 4</kbd><span>머릿속 인출 확인 후 자가 속도·정확도 평가</span></div>
+          <div class="sc-row"><kbd>R</kbd><span>처음부터 다시 시작</span></div>
+        </div>
+        <div class="science-tip-box">
+          <h3>🧠 왜 단순 속독보다 장기기억에 3배 빨리 안착할까요?</h3>
+          <ul>
+            <li><strong>청킹 분리 인출 (1·2·3단어)</strong>: 작업기억(Working Memory) 병목을 막고 의미 단위로 시각 인출 회로를 엽니다.</li>
+            <li><strong>선행 단서 생성 효과 (Generation Effect)</strong>: 초성(<code>ㄱㅇ ㅇㅊ</code>)만 보고 뇌가 먼저 단어를 끄집어낸 직후 정답을 볼 때 해마 시냅스 강화가 극대화됩니다.</li>
+            <li><strong>하이퍼코렉션 &amp; 간격 반복 (SRS)</strong>: 틀린 청크를 직후에 재인출하고 10분·1일·3일·7일 주기로 복습해 망각곡선을 차단합니다.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts (Classic defer scripts for 100% file:// AND https:// zero-CORS compatibility) -->
+  <script defer src="src/js/chunk-engine.js"></script>
+  <script defer src="src/js/memory-system.js"></script>
+  <script defer src="src/js/playback-controller.js"></script>
+  <script defer src="src/js/app-ui.js"></script>
+</body>
+</html>
