@@ -66,7 +66,7 @@
 # 1) 브라우저에서 index.html 바로 열기 (또는 로컬 정적 서버 실행)
 python -m http.server 8080
 
-# 2) 단위·엣지케이스·타이머·실제 헤드리스 Chrome(CDP) E2E 78개 항목 전수 검증
+# 2) 단위·엣지케이스·타이머·실제 헤드리스 Chrome(CDP) E2E 86개 항목 전수 검증
 node tests/verify-all.mjs
 ```
 
@@ -88,5 +88,5 @@ rapid-word-retriever/
 ├── scripts/
 │   └── publish-github.ps1          # GitHub 공개 저장소 생성 및 GitHub Pages 자동 배포 스크립트
 └── tests/
-    └── verify-all.mjs              # 78개 단위·타이밍·헤드리스 브라우저(CDP) 통합 검증 스위트
+    └── verify-all.mjs              # 86개 단위·타이밍·헤드리스 브라우저(CDP) 통합 검증 스위트
 ```

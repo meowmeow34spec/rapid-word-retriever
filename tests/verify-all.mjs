@@ -446,6 +446,64 @@ async function runSuite3MemorySystem() {
     "BACKUP-ROUNDTRIP",
     "JSON 백업 내보내기/가져오기 왕복 및 잘못된 파일 방어 확인"
   );
+
+  // Full stats + settings backup roundtrip & persistence + malformed array/null guards
+  const memMap = {};
+  const mapStorage = {
+    getItem(k) {
+      return Object.prototype.hasOwnProperty.call(memMap, k) ? memMap[k] : null;
+    },
+    setItem(k, v) {
+      memMap[k] = String(v);
+    }
+  };
+  const sourceStore = MemorySystem.createMemoryStore({ getItem: () => null, setItem: () => {} });
+  sourceStore.updateSettings({
+    chunkSize: 3,
+    msPerWord: 180,
+    speedScalingMode: "fixed",
+    cognitivePause: false,
+    respectSentenceBoundaries: false,
+    cueStyle: "firstChar",
+    clozeDensity: 0.65,
+    orpEnabled: false,
+    theme: "light",
+    soundEnabled: true,
+    ttsEnabled: true
+  });
+  sourceStore.recordSessionMetrics({
+    wordsRetrieved: 420,
+    recalls: 12,
+    correctRecalls: 11,
+    latencies: [640, 342, 510]
+  });
+  const fullExport = sourceStore.exportBackupJson();
+  const destStore = MemorySystem.createMemoryStore(mapStorage);
+  const arrayImport = destStore.importBackupJson("[]");
+  const nullImport = destStore.importBackupJson("null");
+  const fullRes = destStore.importBackupJson(fullExport);
+  const reloadedStore = MemorySystem.createMemoryStore(mapStorage);
+  const restoredStats = reloadedStore.getState().stats;
+  const restoredSettings = reloadedStore.getState().settings;
+
+  assert(
+    arrayImport.ok === false &&
+      nullImport.ok === false &&
+      fullRes.ok === true &&
+      restoredStats.fastestLatencyMs === 342 &&
+      restoredStats.avgLatencyMs !== null &&
+      restoredStats.totalSessions === 1 &&
+      restoredStats.totalWordsRetrieved === 420 &&
+      restoredStats.totalActiveRecalls === 12 &&
+      restoredStats.correctActiveRecalls === 11 &&
+      restoredSettings.theme === "light" &&
+      restoredSettings.chunkSize === 3 &&
+      restoredSettings.msPerWord === 180 &&
+      restoredSettings.speedScalingMode === "fixed" &&
+      restoredSettings.ttsEnabled === true,
+    "BACKUP-STATS-SETTINGS-PERSIST",
+    "백업 복원 시 stats(fastestLatencyMs/avgLatencyMs/세션·회상 카운터) 및 settings 영속 복원 · 배열/null 방어 검증"
+  );
 }
 
 /* ==========================================================================
@@ -739,6 +797,62 @@ async function runSuite4PlaybackController() {
     "취약 청크 집중 타격 실행 시 1단어 모드에서도 3단어 취약 청크 원형 출제 및 기존 빈칸 밀도(40%) 오염 방지"
   );
 
+  // Regression: stepNext / stepPrev / seekToChunk during inRevengePhase must NEVER discard remaining missed chunks
+  ctrl.setText("하나 둘 셋 넷");
+  ctrl.setChunkSize(1);
+  ctrl.updateConfig({ clozeDensity: 1.0 });
+  ctrl.setMode("cloze", true);
+
+  // Miss "하나" (0), pass "둘" (1), miss "셋" (2), pass "넷" (3) -> enters inRevengePhase with ["하나", "셋"]
+  ctrl.submitTypedRecall("오답");
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("둘");
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("오답");
+  ctrl.confirmClozeContinue();
+  ctrl.submitTypedRecall("넷");
+  const revStart = ctrl.confirmClozeContinue();
+
+  const revAfterNext = ctrl.stepNext(); // Rotates "하나" -> ["셋", "하나"], current is "셋"
+  const revAfterPrev = ctrl.stepPrev(); // Rotates back -> ["하나", "셋"], current is "하나"
+
+  assert(
+    revStart.inRevengePhase === true &&
+      revStart.revengeRemaining === 2 &&
+      revAfterNext.inRevengePhase === true &&
+      revAfterNext.revengeRemaining === 2 &&
+      revAfterNext.currentChunk.text === "셋" &&
+      revAfterPrev.inRevengePhase === true &&
+      revAfterPrev.revengeRemaining === 2 &&
+      revAfterPrev.currentChunk.text === "하나",
+    "REVENGE-STEP-NEXT-PREV",
+    "하이퍼코렉션 리벤지 중 stepNext/stepPrev 호출 시 큐 유실 없이 미해결 오답 청크 간 순환 유지"
+  );
+
+  // Resolve "하나", leaving "셋" (revengeRemaining === 1); single remaining item resists premature skip; seekToChunk preserves "셋"
+  ctrl.submitTypedRecall("하나");
+  ctrl.confirmClozeContinue();
+  const singleNext = ctrl.stepNext();
+  const singlePrev = ctrl.stepPrev();
+  const afterSeekMain = ctrl.seekToChunk(3); // Jump to main chunk 3 ("넷") while "셋" is still unresolved!
+  ctrl.submitTypedRecall("넷");
+  const reenteredRevenge = ctrl.confirmClozeContinue(); // Must re-enter inRevengePhase for "셋"!
+  ctrl.submitTypedRecall("셋");
+  const finalCompleted = ctrl.confirmClozeContinue();
+
+  assert(
+    singleNext.inRevengePhase === true &&
+      singleNext.revengeRemaining === 1 &&
+      singlePrev.revengeRemaining === 1 &&
+      afterSeekMain.inRevengePhase === false &&
+      afterSeekMain.revengeRemaining === 1 &&
+      reenteredRevenge.inRevengePhase === true &&
+      reenteredRevenge.currentChunk.text === "셋" &&
+      finalCompleted.status === "completed",
+    "REVENGE-SEEK-PRESERVE",
+    "리벤지 도중 seekToChunk로 본문 이동 후 재진행 시 미해결 리벤지 청크('셋') 보존 및 재출제 후 정상 완료"
+  );
+
   ctrl.destroy();
 }
 
@@ -814,11 +928,29 @@ class CdpSession {
   }
 
   async connect() {
-    this.ws = new WebSocket(this.wsUrl);
-    await new Promise((resolve, reject) => {
-      this.ws.addEventListener("open", resolve, { once: true });
-      this.ws.addEventListener("error", reject, { once: true });
-    });
+    let lastErr = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        const ws = new WebSocket(this.wsUrl);
+        await new Promise((resolve, reject) => {
+          ws.addEventListener("open", resolve, { once: true });
+          ws.addEventListener(
+            "error",
+            (ev) => reject(ev?.error || new Error(`CDP WebSocket connection failed (attempt ${attempt + 1})`)),
+            { once: true }
+          );
+        });
+        this.ws = ws;
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        await sleep(120);
+      }
+    }
+    if (lastErr || !this.ws) {
+      throw lastErr || new Error("CDP WebSocket connection failed");
+    }
 
     this.ws.addEventListener("message", (ev) => {
       const msg = JSON.parse(String(ev.data));
@@ -1252,6 +1384,397 @@ async function runSuite5BrowserE2E() {
         regressionE2E.weakGraduated,
       "E2E-BACKUP-WEAKDRILL",
       "실제 브라우저 Blob JSON 다운로드 · FileReader 파일 가져오기 복원 · 3단어 취약 청크 원형 출제 및 3연속 졸업 검증"
+    );
+
+    // 5b) Targeted Regression E2E for 5 Hardening Areas:
+    //     (1) #menu-chunk-1..3 & Alt+1..3 during Weak-Chunk Drill (isDrillDoc) & auto4 step_transition
+    //     (2) #shortcuts-modal auto-pause during playing/step_transition & Tab/Shift+Tab focus trap
+    //     (3) TTS speechSynthesis.cancel() across pause, restart, cloze_prompt, mode switch, modal, visibilitychange
+    //     (4) UI Next/Prev/Preview-Chip Seek during inRevengePhase preserving revengeQueue
+    //     (5) Full JSON backup import syncing stats + all settings to controller and DOM controls
+    const deepHardeningE2E = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise(r => setTimeout(r, ms));
+      const { store, controller } = window.__NeuroRetrieverApp;
+
+      // (1A) Weak-Chunk Drill in cloze_prompt on 2nd item (startWordIndex === 3): #menu-chunk-2 & Alt+1 preserve cloze_prompt & anchorWordIndex!
+      store.registerWeakChunk("넷째 다섯째 여섯째", { chunkSize: 3, pinned: true });
+      store.registerWeakChunk("첫째 둘째 셋째", { chunkSize: 3, pinned: true }); // unshifted to index 0 -> ["첫째 둘째 셋째", "넷째 다섯째 여섯째"]
+      document.getElementById("btn-drill-weak").click();
+      const ansInput = document.getElementById("cloze-answer-input");
+      ansInput.value = controller.getSnapshot().currentChunk.text;
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await sleepDom(620); // Advances to 2nd drill chunk ("넷째 다섯째 여섯째", startWordIndex === 3)
+
+      document.getElementById("menu-chunk-2").click();
+      const snapDrillMenu2 = controller.getSnapshot();
+      const drillMenu2Preserved =
+        snapDrillMenu2.status === "cloze_prompt" &&
+        snapDrillMenu2.isCurrentChunkMasked === true &&
+        snapDrillMenu2.currentChunk.startWordIndex === 3 &&
+        snapDrillMenu2.currentChunk.text === "넷째 다섯째";
+
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "1", code: "Digit1", altKey: true, bubbles: true, cancelable: true })
+      );
+      const snapDrillAlt1 = controller.getSnapshot();
+      const drillAlt1Preserved =
+        snapDrillAlt1.status === "cloze_prompt" &&
+        snapDrillAlt1.isCurrentChunkMasked === true &&
+        snapDrillAlt1.currentChunk.startWordIndex === 3 &&
+        snapDrillAlt1.currentChunk.text === "넷째";
+
+      // Clean up temporary pinned weak chunks
+      for (const w of [...store.getState().weakChunks]) {
+        store.removeWeakChunk(w.id);
+      }
+
+      // (1B) auto4 step_transition with unsynced textarea edit: #menu-chunk-2 & Alt+3 must NOT wipe auto4 state!
+      const ta = document.getElementById("sentence-input");
+      ta.value = "빠른 인출";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("menu-chunk-2").click();
+      const msInput = document.getElementById("speed-ms-input");
+      msInput.value = "45";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+      document.getElementById("btn-quick-auto4").click();
+      ta.value = "빠른 인출 수정중이지만미적용"; // Unsynced editor text while playing/transitioning
+
+      let caughtStepTransition = false;
+      for (let i = 0; i < 30; i++) {
+        if (controller.getSnapshot().status === "step_transition") {
+          caughtStepTransition = true;
+          break;
+        }
+        await sleepDom(25);
+      }
+      document.getElementById("menu-chunk-1").click();
+      const afterTransitionClick = controller.getSnapshot();
+      const auto4PreservedOnMenuClick =
+        caughtStepTransition &&
+        afterTransitionClick.mode === "auto4" &&
+        afterTransitionClick.auto4Step &&
+        afterTransitionClick.auto4Step.step === 2;
+      controller.pause();
+
+      // (2A) Opening #shortcuts-modal while status === "playing" pauses background playback
+      document.getElementById("mode-tab-rsvp").click();
+      ta.value = "하나 둘 셋 넷 다섯 여섯";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      msInput.value = "300";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+      document.getElementById("btn-play-pause").click();
+      const wasPlayingBeforeModal = controller.getSnapshot().status === "playing";
+      document.getElementById("btn-shortcuts-open").click();
+      const pausedOnModalOpen = controller.getSnapshot().status === "paused";
+      const modalFocusedClose = document.activeElement === document.getElementById("btn-shortcuts-close");
+      const appShellInertWhileOpen = Boolean(document.querySelector(".app-shell").inert);
+
+      return {
+        drillMenu2Preserved,
+        drillAlt1Preserved,
+        auto4PreservedOnMenuClick,
+        wasPlayingBeforeModal,
+        pausedOnModalOpen,
+        modalFocusedClose,
+        appShellInertWhileOpen
+      };
+    })()`);
+
+    // Dispatch real browser Tab & Shift+Tab key events via CDP while #shortcuts-modal is open!
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Tab",
+      code: "Tab",
+      windowsVirtualKeyCode: 9,
+      nativeVirtualKeyCode: 9
+    });
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Tab",
+      code: "Tab",
+      windowsVirtualKeyCode: 9,
+      nativeVirtualKeyCode: 9
+    });
+    const activeAfterTab = await cdp.eval(`document.activeElement && document.activeElement.id`);
+
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Tab",
+      code: "Tab",
+      modifiers: 8, // Shift
+      windowsVirtualKeyCode: 9,
+      nativeVirtualKeyCode: 9
+    });
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Tab",
+      code: "Tab",
+      modifiers: 8,
+      windowsVirtualKeyCode: 9,
+      nativeVirtualKeyCode: 9
+    });
+    const activeAfterShiftTab = await cdp.eval(`document.activeElement && document.activeElement.id`);
+
+    const modalStepTransitionAndClose = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise(r => setTimeout(r, ms));
+      const { controller } = window.__NeuroRetrieverApp;
+      document.getElementById("btn-shortcuts-close").click();
+      const restoredFocusToOpenBtn = document.activeElement === document.getElementById("btn-shortcuts-open");
+      const appShellUninertOnClose = !document.querySelector(".app-shell").inert;
+
+      // Also verify opening modal during auto4 step_transition pauses step_transition
+      const ta = document.getElementById("sentence-input");
+      ta.value = "짧은 문장";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("menu-chunk-2").click();
+      const msInput = document.getElementById("speed-ms-input");
+      msInput.value = "45";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+      document.getElementById("btn-quick-auto4").click();
+      for (let i = 0; i < 30; i++) {
+        if (controller.getSnapshot().status === "step_transition") break;
+        await sleepDom(25);
+      }
+      document.getElementById("btn-shortcuts-open").click();
+      const pausedFromTransition = controller.getSnapshot().status === "paused";
+      document.getElementById("btn-shortcuts-close").click();
+
+      return { restoredFocusToOpenBtn, appShellUninertOnClose, pausedFromTransition };
+    })()`);
+
+    assert(
+      deepHardeningE2E.drillMenu2Preserved &&
+        deepHardeningE2E.drillAlt1Preserved &&
+        deepHardeningE2E.auto4PreservedOnMenuClick,
+      "E2E-CHUNK-HOTSWAP-DRILL-AUTO4",
+      "취약 청크 드릴(cloze_prompt) 및 4단계 자동 안착(step_transition) 중 1·2·3 메뉴/Alt+1..3 전환 시 위치·상태 완벽 보존",
+      JSON.stringify(deepHardeningE2E)
+    );
+
+    assert(
+      deepHardeningE2E.wasPlayingBeforeModal &&
+        deepHardeningE2E.pausedOnModalOpen &&
+        deepHardeningE2E.modalFocusedClose &&
+        deepHardeningE2E.appShellInertWhileOpen &&
+        activeAfterTab === "btn-shortcuts-close" &&
+        activeAfterShiftTab === "btn-shortcuts-close" &&
+        modalStepTransitionAndClose.restoredFocusToOpenBtn &&
+        modalStepTransitionAndClose.appShellUninertOnClose &&
+        modalStepTransitionAndClose.pausedFromTransition,
+      "E2E-MODAL-PAUSE-FOCUSTRAP",
+      "단축키 모달 열림 시 재생/단계전환 자동 일시정지 및 실제 브라우저 Tab/Shift+Tab 포커스 트랩 검증"
+    );
+
+    // (3), (4), (5): TTS cancel lifecycle, Revenge UI navigation preservation, and Backup settings+stats full sync
+    const ttsRevengeBackupE2E = await cdp.eval(`(async () => {
+      const sleepDom = (ms) => new Promise(r => setTimeout(r, ms));
+      const { controller, store } = window.__NeuroRetrieverApp;
+
+      // (3) Mock/spy speechSynthesis to deterministically count cancel() across all 6 transitions
+      let cancelCount = 0;
+      let speakCount = 0;
+      const synthMock = {
+        cancel() { cancelCount += 1; },
+        speak() { speakCount += 1; }
+      };
+      Object.defineProperty(window, "speechSynthesis", {
+        configurable: true,
+        get: () => synthMock
+      });
+      if (typeof window.SpeechSynthesisUtterance !== "function") {
+        window.SpeechSynthesisUtterance = function (txt) { this.text = txt; };
+      }
+
+      const ta = document.getElementById("sentence-input");
+      ta.value = "첫째 둘째 셋째 넷째";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("menu-chunk-1").click();
+      document.getElementById("mode-tab-rsvp").click();
+      const msInput = document.getElementById("speed-ms-input");
+      msInput.value = "260";
+      msInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+      // Turn TTS ON
+      const ttsBtn = document.getElementById("btn-tts-toggle");
+      if (ttsBtn.getAttribute("aria-pressed") !== "true") {
+        ttsBtn.click();
+      }
+
+      // Start RSVP -> speaks chunk 0, then pause -> must cancel!
+      document.getElementById("btn-play-pause").click();
+      const spokeOnPlay = speakCount >= 1;
+      const cBeforePause = cancelCount;
+      document.getElementById("btn-play-pause").click(); // Pause
+      const cancelledOnPause = cancelCount > cBeforePause;
+
+      // Restart -> must cancel!
+      const cBeforeRestart = cancelCount;
+      document.getElementById("btn-restart").click();
+      const cancelledOnRestart = cancelCount > cBeforeRestart;
+
+      // Switch mode -> must cancel!
+      const cBeforeMode = cancelCount;
+      document.getElementById("mode-tab-cloze").click();
+      const cancelledOnModeSwitch = cancelCount > cBeforeMode;
+
+      // Entering cloze_prompt -> must cancel!
+      document.querySelector('[data-cloze-density="1"]').click();
+      const cBeforeClozePrompt = cancelCount;
+      document.getElementById("btn-play-pause").click();
+      const cancelledOnClozePrompt =
+        controller.getSnapshot().status === "cloze_prompt" && cancelCount > cBeforeClozePrompt;
+
+      // Opening shortcuts modal -> must cancel!
+      const cBeforeModal = cancelCount;
+      document.getElementById("btn-shortcuts-open").click();
+      const cancelledOnModal = cancelCount > cBeforeModal;
+      document.getElementById("btn-shortcuts-close").click();
+
+      // Hiding document (visibilitychange) -> must cancel!
+      const cBeforeHide = cancelCount;
+      Object.defineProperty(document, "hidden", { value: true, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      const cancelledOnHide = cancelCount > cBeforeHide;
+      Object.defineProperty(document, "hidden", { value: false, configurable: true });
+
+      // Turn TTS back off
+      ttsBtn.click();
+
+      // (4) UI Revenge navigation (#btn-next, #btn-prev, preview chip seekToChunk) preserves revengeQueue
+      ta.value = "가나 다라 마바";
+      window.__NeuroRetrieverApp.applyEditorTextToController(true);
+      document.getElementById("menu-chunk-1").click();
+      document.getElementById("mode-tab-cloze").click();
+      document.querySelector('[data-cloze-density="1"]').click();
+      document.getElementById("btn-play-pause").click();
+
+      const ansInput = document.getElementById("cloze-answer-input");
+      // Miss "가나", miss "다라", pass "마바" -> enters inRevengePhase with 2 items
+      ansInput.value = "오답1";
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      document.getElementById("btn-cloze-continue").click();
+
+      ansInput.value = "오답2";
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      document.getElementById("btn-cloze-continue").click();
+
+      ansInput.value = "마바";
+      document.getElementById("cloze-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await sleepDom(620);
+
+      const inRevBeforeNav = controller.getSnapshot().inRevengePhase && controller.getSnapshot().revengeRemaining === 2;
+      document.getElementById("btn-next").click();
+      const afterUiNext = controller.getSnapshot();
+      document.getElementById("btn-prev").click();
+      const afterUiPrev = controller.getSnapshot();
+      // Click last preview chip (index 2: "마바") -> seeks to main chunk 2 while keeping revengeRemaining === 2!
+      document.querySelectorAll(".preview-chunk-chip")[2].click();
+      const afterChipSeek = controller.getSnapshot();
+
+      // (5) Import full backup with stats + custom settings via #input-import-json and verify controller + DOM sync
+      const fullBackupPayload = JSON.stringify({
+        app: "rapid-word-retriever",
+        version: 1,
+        data: {
+          settings: {
+            chunkSize: 3,
+            msPerWord: 180,
+            speedScalingMode: "fixed",
+            cognitivePause: false,
+            respectSentenceBoundaries: false,
+            cueStyle: "firstChar",
+            cueRatio: 0.55,
+            clozeDensity: 0.65,
+            orpEnabled: false,
+            theme: "light",
+            soundEnabled: true,
+            ttsEnabled: false
+          },
+          passages: [
+            { id: "p_sync", title: "설정복원검증문장", text: "백업 복원 설정 동기화 완벽 테스트", stage: 3, reviewCount: 3 }
+          ],
+          weakChunks: [],
+          stats: {
+            totalSessions: 9,
+            totalWordsRetrieved: 540,
+            totalActiveRecalls: 20,
+            correctActiveRecalls: 19,
+            fastestLatencyMs: 342,
+            avgLatencyMs: 490
+          }
+        }
+      });
+      const fileInput = document.getElementById("input-import-json");
+      const dt = new DataTransfer();
+      dt.items.add(new File([fullBackupPayload], "full-sync.json", { type: "application/json" }));
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleepDom(120);
+
+      const syncedSnap = controller.getSnapshot();
+      const backupUiSynced =
+        document.documentElement.getAttribute("data-theme") === "light" &&
+        syncedSnap.config.chunkSize === 3 &&
+        document.getElementById("menu-chunk-3").classList.contains("active") &&
+        syncedSnap.config.msPerWord === 180 &&
+        document.getElementById("speed-ms-input").value === "180" &&
+        document.getElementById("speed-wpm-input").value === "333" &&
+        syncedSnap.config.speedScalingMode === "fixed" &&
+        document.querySelector('input[name="speed-scaling"][value="fixed"]').checked === true &&
+        syncedSnap.config.cognitivePause === false &&
+        document.getElementById("chk-cognitive-pause").checked === false &&
+        syncedSnap.config.respectSentenceBoundaries === false &&
+        document.getElementById("chk-sentence-boundary").checked === false &&
+        syncedSnap.config.cueStyle === "firstChar" &&
+        document.querySelector('[data-cue-style="firstChar"]').classList.contains("active") &&
+        Math.abs(syncedSnap.config.clozeDensity - 0.65) < 0.01 &&
+        document.querySelector('[data-cloze-density="0.65"]').classList.contains("active") &&
+        document.getElementById("chk-orp-guide").checked === false &&
+        document.getElementById("stage-arena").getAttribute("data-orp") === "off" &&
+        document.getElementById("btn-sound-toggle").getAttribute("aria-pressed") === "true" &&
+        document.getElementById("kpi-fastest-ms").textContent.trim() === "342ms" &&
+        store.getState().stats.totalSessions === 9;
+
+      // Restore dark theme before Section 6 theme-toggle mobile contrast audit
+      document.getElementById("btn-theme-toggle").click();
+
+      return {
+        ttsAllCancelled:
+          spokeOnPlay &&
+          cancelledOnPause &&
+          cancelledOnRestart &&
+          cancelledOnModeSwitch &&
+          cancelledOnClozePrompt &&
+          cancelledOnModal &&
+          cancelledOnHide,
+        revengeUiPreserved:
+          inRevBeforeNav &&
+          afterUiNext.inRevengePhase &&
+          afterUiNext.revengeRemaining === 2 &&
+          afterUiNext.currentChunk.text === "다라" &&
+          afterUiPrev.inRevengePhase &&
+          afterUiPrev.revengeRemaining === 2 &&
+          afterUiPrev.currentChunk.text === "가나" &&
+          !afterChipSeek.inRevengePhase &&
+          afterChipSeek.revengeRemaining === 2,
+        backupUiSynced
+      };
+    })()`);
+
+    assert(
+      ttsRevengeBackupE2E.ttsAllCancelled,
+      "E2E-TTS-CANCEL-LIFECYCLE",
+      "TTS 활성화 시 일시정지·재시작·빈칸진입·모드전환·모달열림·탭숨김(visibilitychange) 전 경로 speechSynthesis 즉시 취소 검증"
+    );
+    assert(
+      ttsRevengeBackupE2E.revengeUiPreserved,
+      "E2E-REVENGE-UI-NAV",
+      "브라우저 리벤지 단계에서 다음/이전 버튼 및 미리보기 칩 탐색 시 오답 리벤지 큐 유실 0건 검증"
+    );
+    assert(
+      ttsRevengeBackupE2E.backupUiSynced,
+      "E2E-BACKUP-SETTINGS-STATS-SYNC",
+      "JSON 백업 가져오기 시 최고 반응속도(342ms)·세션 통계 및 테마·3단어·180ms·고정배분·토글 UI/컨트롤러 완전 동기화 검증"
     );
 
     // 6) XSS Injection Defense + Long Unbroken Token + Dark/Light Theme + 360x640 Mobile Zero-Overflow

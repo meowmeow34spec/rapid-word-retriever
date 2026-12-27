@@ -52,6 +52,7 @@
     // DOM References
     const el = {
       html: document.documentElement,
+      appShell: document.querySelector(".app-shell"),
       btnQuickAuto4: document.getElementById("btn-quick-auto4"),
       btnSoundToggle: document.getElementById("btn-sound-toggle"),
       btnTtsToggle: document.getElementById("btn-tts-toggle"),
@@ -217,9 +218,24 @@
       }
     }
 
+    function cancelSpeech(force = false) {
+      lastSpokenChunkKey = "";
+      if (!force && !ttsEnabled) return;
+      try {
+        if (root.speechSynthesis && typeof root.speechSynthesis.cancel === "function") {
+          root.speechSynthesis.cancel();
+        }
+      } catch (_) {
+        // Ignore speechSynthesis failures
+      }
+    }
+
     function speakChunkIfEnabled(chunk, msPerWord) {
       if (!ttsEnabled || !chunk || !chunk.text) return;
-      if (msPerWord < 120) return; // Too fast for intelligible speech synthesis
+      if (msPerWord < 120) {
+        cancelSpeech();
+        return; // Too fast for intelligible speech synthesis
+      }
       try {
         if (!root.speechSynthesis || typeof root.SpeechSynthesisUtterance !== "function") return;
         const key = `${chunk.chunkIndex}:${chunk.text}`;
@@ -469,6 +485,7 @@
           snapshot.eventType === "cloze_prompt" ||
           snapshot.eventType === "seek_cloze" ||
           snapshot.eventType === "revenge_next" ||
+          snapshot.eventType === "revenge_prev" ||
           snapshot.eventType === "revenge_start" ||
           snapshot.eventType === "weak_drill_started"
         ) {
@@ -1016,7 +1033,11 @@
 
     /* ---------------- Master Controller Subscription ---------------- */
     let lastDocPreviewSig = "";
+    let lastObservedMode = controller.getSnapshot().mode;
     controller.subscribe((snapshot) => {
+      const modeSwitched = snapshot.mode !== lastObservedMode;
+      lastObservedMode = snapshot.mode;
+
       if (
         snapshot.eventType === "text_loaded" ||
         snapshot.eventType === "weak_drill_loaded" ||
@@ -1030,6 +1051,24 @@
         lastSpokenChunkKey = "";
       } else if (snapshot.eventType === "completed" || snapshot.currentIndex === 0) {
         lastSpokenChunkKey = "";
+      }
+
+      if (
+        modeSwitched ||
+        snapshot.status === "cloze_prompt" ||
+        snapshot.eventType === "paused" ||
+        snapshot.eventType === "reset" ||
+        snapshot.eventType === "restart" ||
+        snapshot.eventType === "text_loaded" ||
+        snapshot.eventType === "empty" ||
+        snapshot.eventType === "weak_drill_loaded" ||
+        snapshot.eventType === "mode_changed" ||
+        snapshot.eventType === "mode_started" ||
+        snapshot.eventType === "auto4_step_change" ||
+        snapshot.eventType === "seek" ||
+        snapshot.eventType === "chunk_cue"
+      ) {
+        cancelSpeech();
       }
 
       syncMenusAndStatusUI(snapshot);
@@ -1113,27 +1152,44 @@
     }
 
     /* ---------------- Event Listeners Wiring ---------------- */
+    function handleChunkSizeSelect(rawSize, announceToast = false) {
+      const size = ChunkEngine.clampChunkSize(rawSize);
+      store.updateSettings({ chunkSize: size });
+      const snap = controller.getSnapshot();
+      const isSessionActive =
+        snap.status === "playing" ||
+        snap.status === "step_transition" ||
+        snap.status === "cloze_prompt" ||
+        snap.status === "cloze_rate" ||
+        snap.status === "cloze_feedback" ||
+        snap.status === "paused";
+      if (!snap.isDrillDoc && !isSessionActive) {
+        applyEditorTextToController(false);
+      }
+      controller.setChunkSize(size);
+      if (announceToast) {
+        showToast(`${size}단어 따로 인출 모드로 전환했습니다.`);
+      }
+    }
+
     // 1 / 2 / 3 Word Selection Menu UI
     el.chunkButtons.forEach((btn) => {
       btn.addEventListener("click", () => {
-        const size = ChunkEngine.clampChunkSize(btn.dataset.chunkSize);
-        store.updateSettings({ chunkSize: size });
-        if (controller.getSnapshot().status !== "playing") {
-          applyEditorTextToController(false);
-        }
-        controller.setChunkSize(size);
+        handleChunkSizeSelect(btn.dataset.chunkSize, false);
       });
     });
 
     // 4 Cognitive Mode Tabs
     el.modeTabs.forEach((tab) => {
       tab.addEventListener("click", () => {
+        cancelSpeech();
         applyEditorTextToController(false);
         controller.setMode(tab.dataset.mode, false);
       });
     });
 
     el.btnQuickAuto4.addEventListener("click", () => {
+      cancelSpeech();
       if (!applyEditorTextToController(false)) return;
       controller.setMode("auto4", true);
       showToast("🚀 4단계 장기기억 자동 안착 루프를 시작합니다!");
@@ -1505,6 +1561,50 @@
       showToast("장기기억 백업 JSON 파일을 내보냈습니다.");
     });
 
+    function syncRestoredSettingsToApp() {
+      const currStatus = controller.getSnapshot().status;
+      if (currStatus === "playing" || currStatus === "step_transition") {
+        controller.pause();
+      }
+      const s = store.getState().settings;
+      orpEnabled = s.orpEnabled !== false;
+      soundEnabled = Boolean(s.soundEnabled);
+      ttsEnabled = Boolean(s.ttsEnabled);
+      cancelSpeech(true);
+
+      applyTheme(s.theme);
+      syncHeaderTogglesUI();
+      el.chkSentenceBoundary.checked = s.respectSentenceBoundaries !== false;
+
+      const cleanEditorText = ChunkEngine.sanitizeInputText(el.sentenceInput.value);
+      const matched = store
+        .getState()
+        .passages.find(
+          (p) => (activePassageId && p.id === activePassageId) || p.text === cleanEditorText
+        );
+      activePassageId = matched ? matched.id : null;
+
+      controller.updateConfig({
+        msPerWord: s.msPerWord,
+        speedScalingMode: s.speedScalingMode,
+        cognitivePause: Boolean(s.cognitivePause),
+        respectSentenceBoundaries: s.respectSentenceBoundaries !== false,
+        cueStyle: s.cueStyle,
+        cueRatio: s.cueRatio,
+        clozeDensity: s.clozeDensity,
+        priorityWeakTexts: getPriorityWeakTexts()
+      });
+      controller.setChunkSize(s.chunkSize);
+
+      const snap = controller.getSnapshot();
+      el.speedMsInput.value = String(snap.config.msPerWord);
+      el.speedWpmInput.value = String(snap.config.wpm);
+      syncMenusAndStatusUI(snap);
+      syncSpeedControlsUI(snap);
+      syncPinButtonState(snap);
+      renderVaultUI();
+    }
+
     el.inputImportJson.addEventListener("change", () => {
       const file = el.inputImportJson.files && el.inputImportJson.files[0];
       if (!file) return;
@@ -1512,8 +1612,7 @@
       reader.onload = () => {
         const res = store.importBackupJson(String(reader.result || ""));
         if (res.ok) {
-          controller.updateConfig({ priorityWeakTexts: getPriorityWeakTexts() });
-          renderVaultUI();
+          syncRestoredSettingsToApp();
           showToast(
             `백업 복원 완료: 문장 ${res.importedPassages}개 · 취약 청크 ${res.importedWeakChunks}개`
           );
@@ -1541,26 +1640,39 @@
     el.btnTtsToggle.addEventListener("click", () => {
       ttsEnabled = !ttsEnabled;
       store.updateSettings({ ttsEnabled });
-      if (!ttsEnabled && root.speechSynthesis) {
-        try {
-          root.speechSynthesis.cancel();
-        } catch (_) {}
+      if (!ttsEnabled) {
+        cancelSpeech(true);
       }
       syncHeaderTogglesUI();
     });
 
+    function openShortcutsModal() {
+      const st = controller.getSnapshot().status;
+      if (st === "playing" || st === "step_transition") {
+        controller.pause();
+      }
+      cancelSpeech();
+      el.shortcutsModal.classList.remove("hidden");
+      if (el.appShell) {
+        el.appShell.inert = true;
+      }
+      try {
+        el.btnShortcutsClose.focus({ preventScroll: true });
+      } catch (_) {}
+    }
+
     function closeShortcutsModal() {
       el.shortcutsModal.classList.add("hidden");
+      if (el.appShell) {
+        el.appShell.inert = false;
+      }
       try {
         el.btnShortcutsOpen.focus({ preventScroll: true });
       } catch (_) {}
     }
 
     el.btnShortcutsOpen.addEventListener("click", () => {
-      el.shortcutsModal.classList.remove("hidden");
-      try {
-        el.btnShortcutsClose.focus({ preventScroll: true });
-      } catch (_) {}
+      openShortcutsModal();
     });
 
     el.btnShortcutsClose.addEventListener("click", () => {
@@ -1583,6 +1695,34 @@
         if (e.key === "Escape") {
           e.preventDefault();
           closeShortcutsModal();
+          return;
+        }
+        if (e.key === "Tab") {
+          const focusable = Array.from(
+            el.shortcutsModal.querySelectorAll(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )
+          ).filter((node) => !node.classList.contains("hidden") && node.getClientRects().length > 0);
+
+          if (focusable.length === 0) {
+            e.preventDefault();
+            return;
+          }
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          const active = document.activeElement;
+          if (e.shiftKey) {
+            if (active === first || !el.shortcutsModal.contains(active)) {
+              e.preventDefault();
+              last.focus({ preventScroll: true });
+            }
+          } else {
+            if (active === last || !el.shortcutsModal.contains(active)) {
+              e.preventDefault();
+              first.focus({ preventScroll: true });
+            }
+          }
+          return;
         }
         return;
       }
@@ -1606,13 +1746,7 @@
                 : 0;
         if (digitMatch > 0) {
           e.preventDefault();
-          store.updateSettings({ chunkSize: digitMatch });
-          const st = controller.getSnapshot().status;
-          if (st !== "playing" && st !== "step_transition") {
-            applyEditorTextToController(false);
-          }
-          controller.setChunkSize(digitMatch);
-          showToast(`${digitMatch}단어 따로 인출 모드로 전환했습니다.`);
+          handleChunkSizeSelect(digitMatch, true);
         }
         return;
       }
@@ -1672,12 +1806,15 @@
       }
     });
 
-    // Auto-pause when browser tab becomes hidden
+    // Auto-pause and silence TTS when browser tab becomes hidden
     document.addEventListener("visibilitychange", () => {
+      const isDocHidden = document.hidden || document.visibilityState === "hidden";
+      if (!isDocHidden) return;
       const st = controller.getSnapshot().status;
-      if (document.hidden && (st === "playing" || st === "step_transition")) {
+      if (st === "playing" || st === "step_transition") {
         controller.pause();
       }
+      cancelSpeech();
     });
 
     // Initial Boot

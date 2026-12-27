@@ -589,6 +589,50 @@
     };
   }
 
+  function sanitizeSettingsRecord(baseSettings, patch = {}) {
+    const next = {
+      ...DEFAULT_SETTINGS,
+      ...(baseSettings && typeof baseSettings === "object" ? baseSettings : {}),
+      ...(patch && typeof patch === "object" ? patch : {})
+    };
+    next.chunkSize = ChunkEngine.clampChunkSize(next.chunkSize);
+    next.msPerWord = Math.max(40, Math.min(5000, Math.round(Number(next.msPerWord) || 250)));
+    next.speedScalingMode = next.speedScalingMode === "fixed" ? "fixed" : "proportional";
+    next.cognitivePause = Boolean(next.cognitivePause);
+    next.respectSentenceBoundaries = Boolean(next.respectSentenceBoundaries);
+    if (!["chosung", "firstChar", "blind"].includes(next.cueStyle)) {
+      next.cueStyle = "chosung";
+    }
+    next.cueRatio = Math.max(0.25, Math.min(0.8, Number(next.cueRatio) || 0.55));
+    next.clozeDensity = Math.max(0.2, Math.min(1.0, Number(next.clozeDensity) || 0.4));
+    next.orpEnabled = Boolean(next.orpEnabled);
+    next.theme = next.theme === "light" ? "light" : "dark";
+    next.soundEnabled = Boolean(next.soundEnabled);
+    next.ttsEnabled = Boolean(next.ttsEnabled);
+    return next;
+  }
+
+  function sanitizeStatsRecord(rawStats) {
+    const base = createInitialState().stats;
+    if (!rawStats || typeof rawStats !== "object" || Array.isArray(rawStats)) {
+      return base;
+    }
+    return {
+      totalSessions: Math.max(0, Math.round(Number(rawStats.totalSessions) || 0)),
+      totalWordsRetrieved: Math.max(0, Math.round(Number(rawStats.totalWordsRetrieved) || 0)),
+      totalActiveRecalls: Math.max(0, Math.round(Number(rawStats.totalActiveRecalls) || 0)),
+      correctActiveRecalls: Math.max(0, Math.round(Number(rawStats.correctActiveRecalls) || 0)),
+      fastestLatencyMs:
+        Number(rawStats.fastestLatencyMs) > 0
+          ? Math.round(Number(rawStats.fastestLatencyMs))
+          : null,
+      avgLatencyMs:
+        Number(rawStats.avgLatencyMs) > 0
+          ? Math.round(Number(rawStats.avgLatencyMs))
+          : null
+    };
+  }
+
   /**
    * Creates a stateful MemoryStore instance with full SRS & Weak-Chunk management.
    */
@@ -606,12 +650,7 @@
         if (!parsed || typeof parsed !== "object") return base;
 
         if (parsed.settings && typeof parsed.settings === "object") {
-          base.settings = {
-            ...DEFAULT_SETTINGS,
-            ...parsed.settings,
-            chunkSize: ChunkEngine.clampChunkSize(parsed.settings.chunkSize ?? 1),
-            msPerWord: Math.max(40, Math.min(5000, Number(parsed.settings.msPerWord) || 250))
-          };
+          base.settings = sanitizeSettingsRecord(DEFAULT_SETTINGS, parsed.settings);
         }
 
         if (Array.isArray(parsed.passages)) {
@@ -627,21 +666,7 @@
         }
 
         if (parsed.stats && typeof parsed.stats === "object") {
-          base.stats = {
-            ...base.stats,
-            totalSessions: Math.max(0, Number(parsed.stats.totalSessions) || 0),
-            totalWordsRetrieved: Math.max(0, Number(parsed.stats.totalWordsRetrieved) || 0),
-            totalActiveRecalls: Math.max(0, Number(parsed.stats.totalActiveRecalls) || 0),
-            correctActiveRecalls: Math.max(0, Number(parsed.stats.correctActiveRecalls) || 0),
-            fastestLatencyMs:
-              Number(parsed.stats.fastestLatencyMs) > 0
-                ? Math.round(Number(parsed.stats.fastestLatencyMs))
-                : null,
-            avgLatencyMs:
-              Number(parsed.stats.avgLatencyMs) > 0
-                ? Math.round(Number(parsed.stats.avgLatencyMs))
-                : null
-          };
+          base.stats = sanitizeStatsRecord(parsed.stats);
         }
       } catch (_) {
         return createInitialState();
@@ -658,15 +683,7 @@
     }
 
     function updateSettings(patch = {}) {
-      const next = { ...state.settings, ...patch };
-      next.chunkSize = ChunkEngine.clampChunkSize(next.chunkSize);
-      next.msPerWord = Math.max(40, Math.min(5000, Math.round(Number(next.msPerWord) || 250)));
-      if (next.speedScalingMode !== "fixed") next.speedScalingMode = "proportional";
-      if (!["chosung", "firstChar", "blind"].includes(next.cueStyle)) {
-        next.cueStyle = "chosung";
-      }
-      if (next.theme !== "light") next.theme = "dark";
-      state.settings = next;
+      state.settings = sanitizeSettingsRecord(state.settings, patch);
       persist();
       return state.settings;
     }
@@ -884,8 +901,11 @@
         return { ok: false, error: "유효한 JSON 형식이 아닙니다." };
       }
 
-      const payload = parsed && parsed.data && typeof parsed.data === "object" ? parsed.data : parsed;
-      if (!payload || typeof payload !== "object") {
+      const payload =
+        parsed && parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data)
+          ? parsed.data
+          : parsed;
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         return { ok: false, error: "백업 데이터 구조를 찾을 수 없습니다." };
       }
 
@@ -898,11 +918,19 @@
 
       state.passages = passages;
       state.weakChunks = weakChunks;
-      if (payload.settings && typeof payload.settings === "object") {
-        updateSettings(payload.settings);
+      if (payload.stats && typeof payload.stats === "object" && !Array.isArray(payload.stats)) {
+        state.stats = sanitizeStatsRecord(payload.stats);
       } else {
-        persist();
+        state.stats = createInitialState().stats;
       }
+      if (
+        payload.settings &&
+        typeof payload.settings === "object" &&
+        !Array.isArray(payload.settings)
+      ) {
+        state.settings = sanitizeSettingsRecord(DEFAULT_SETTINGS, payload.settings);
+      }
+      persist();
 
       return {
         ok: true,
